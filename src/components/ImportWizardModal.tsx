@@ -23,6 +23,7 @@ import { parseTimelineFiles, toLocalDateKey } from '../services/timelineParser';
 import { parsePhotoFiles } from '../services/photoParser';
 import { assembleHolidayTrip } from '../services/tripAssembler';
 import { importFromGooglePhotosPicker } from '../services/googlePhotosPicker';
+import { DEFAULT_GOOGLE_CLIENT_ID } from '../config';
 
 interface ImportWizardModalProps {
   settings: AppSettings;
@@ -59,6 +60,8 @@ export function ImportWizardModal({
   const [photoProgress, setPhotoProgress] = useState<string>('');
   const [pickerStatus, setPickerStatus] = useState<string>('');
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerUrl, setPickerUrl] = useState<string | null>(null);
+  const googleClientId = settings.googleClientId.trim() || DEFAULT_GOOGLE_CLIENT_ID;
   const pickerAbortRef = useRef<AbortController | null>(null);
 
   // Step 3: Trip details state
@@ -114,7 +117,7 @@ export function ImportWizardModal({
     try {
       const files = Array.from(fileList);
       const result = await parsePhotoFiles(files, (done, total) => {
-        setPhotoProgress(`Reading EXIF & GPS (${done} / ${total})...`);
+        setPhotoProgress(`Preparing photos (${done} / ${total})...`);
       });
       setPhotos((prev) => [...prev, ...result.photos]);
       setPhotoBlobs((prev) => ({ ...prev, ...result.blobs }));
@@ -136,15 +139,23 @@ export function ImportWizardModal({
     pickerAbortRef.current = controller;
 
     try {
-      const res = await importFromGooglePhotosPicker(settings.googleClientId, {
+      const res = await importFromGooglePhotosPicker(googleClientId, {
         onStatus: (msg) => setPickerStatus(msg),
-        onProgress: (done, total) =>
-          setPickerStatus(`Downloading photo ${done} of ${total}...`),
+        onPickerReady: setPickerUrl,
+        onProgress: (done, total) => {
+          setPickerUrl(null);
+          setPickerStatus(`Downloading photo ${done} of ${total}...`);
+        },
         signal: controller.signal,
       });
       setPhotos((prev) => [...prev, ...res.photos]);
       setPhotoBlobs((prev) => ({ ...prev, ...res.blobs }));
       setPickerStatus(`Imported ${res.photos.length} photos from Google Photos!`);
+      if (res.failedCount > 0) {
+        setPickerError(
+          `${res.failedCount} photo(s) could not be downloaded. Open the picker again to add them.`
+        );
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setPickerStatus('Cancelled.');
@@ -154,6 +165,7 @@ export function ImportWizardModal({
       }
     } finally {
       pickerAbortRef.current = null;
+      setPickerUrl(null);
     }
   };
 
@@ -451,11 +463,13 @@ export function ImportWizardModal({
                 </div>
               ) : (
                 <div className="ink-box space-y-3 p-5">
-                  {settings.googleClientId.trim() ? (
+                  {googleClientId ? (
                     <>
                       <p className="text-xs leading-relaxed text-[#5C534B]">
                         Sign in with Google to open the official Google Photos Picker, choose your
-                        holiday photos, and import them directly into your local sketchbook.
+                        holiday photos, and import them directly into your local sketchbook. Photos
+                        pass through a relay that stores nothing. Google removes photo locations,
+                        so they are matched to your stops by time.
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -479,6 +493,16 @@ export function ImportWizardModal({
                       </div>
                       {pickerStatus && (
                         <p className="text-xs font-medium text-[#2563A6]">{pickerStatus}</p>
+                      )}
+                      {pickerUrl && (
+                        <a
+                          href={pickerUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block text-xs font-semibold text-[#2563A6] underline"
+                        >
+                          Google Photos didn&apos;t open? Click here
+                        </a>
                       )}
                       {pickerError && (
                         <p className="rounded bg-red-50 p-2 text-xs text-red-700">{pickerError}</p>

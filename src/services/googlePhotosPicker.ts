@@ -1,4 +1,5 @@
 import type { SketchPhoto } from '../types/sketchbook';
+import { PHOTO_RELAY_URL } from '../config';
 import { parseSingleImage } from './photoParser';
 
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
@@ -34,6 +35,7 @@ interface PickerSessionResponse {
   mediaItemsSet?: boolean;
   pollingConfig?: {
     pollInterval?: string;
+    timeoutIn?: string;
   };
 }
 
@@ -99,6 +101,12 @@ async function requestAccessToken(clientId: string): Promise<string> {
   });
 }
 
+/** Reads Google's duration format, e.g. "3.5s". */
+export function parseDurationMs(value: string | undefined, fallbackMs: number): number {
+  const seconds = /^(\d+(?:\.\d+)?)s$/.exec(value ?? '')?.[1];
+  return seconds === undefined ? fallbackMs : Number(seconds) * 1000;
+}
+
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
@@ -115,6 +123,8 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 export interface PickerImportCallbacks {
   onStatus?: (message: string) => void;
+  /** Gives the picker link, so it can be shown in case the browser blocks the new tab. */
+  onPickerReady?: (pickerUrl: string) => void;
   onProgress?: (downloaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -124,12 +134,13 @@ export interface PickerImportCallbacks {
  * 1. Authenticates via Google Identity Services OAuth popup
  * 2. Creates a Picker session and opens Google Photos in a new tab
  * 3. Polls until user finishes picking photos
- * 4. Downloads selected images & extracts EXIF date/GPS for local IndexedDB storage
+ * 4. Downloads selected images through the photo relay for local IndexedDB storage
+ *    (Google blocks direct downloads from web pages, and removes GPS from picked photos)
  */
 export async function importFromGooglePhotosPicker(
   clientId: string,
   callbacks?: PickerImportCallbacks
-): Promise<{ photos: SketchPhoto[]; blobs: Record<string, Blob> }> {
+): Promise<{ photos: SketchPhoto[]; blobs: Record<string, Blob>; failedCount: number }> {
   if (!clientId.trim()) {
     throw new Error('Please configure your Google Cloud OAuth Client ID first.');
   }
@@ -155,15 +166,16 @@ export async function importFromGooglePhotosPicker(
 
   const session = (await sessionRes.json()) as PickerSessionResponse;
   const pickerUrl = `${session.pickerUri}/autoclose`;
+  callbacks?.onPickerReady?.(pickerUrl);
   window.open(pickerUrl, '_blank', 'noopener,noreferrer');
 
   callbacks?.onStatus?.('Select your holiday photos in the Google Photos tab, then click Done...');
 
   let ready = Boolean(session.mediaItemsSet);
-  let attempts = 0;
-  while (!ready && attempts < 180) {
-    await delay(2500, callbacks?.signal);
-    attempts++;
+  const pollMs = parseDurationMs(session.pollingConfig?.pollInterval, 2500);
+  const deadline = Date.now() + parseDurationMs(session.pollingConfig?.timeoutIn, 30 * 60_000);
+  while (!ready && Date.now() < deadline) {
+    await delay(pollMs, callbacks?.signal);
     const pollRes = await fetch(`${PICKER_API_BASE}/sessions/${encodeURIComponent(session.id)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: callbacks?.signal,
@@ -211,6 +223,7 @@ export async function importFromGooglePhotosPicker(
   const photoItems = items.filter((item) => item.type !== 'VIDEO' && item.mediaFile?.baseUrl);
   const photos: SketchPhoto[] = [];
   const blobs: Record<string, Blob> = {};
+  let failedCount = 0;
 
   callbacks?.onStatus?.(`Downloading ${photoItems.length} photos into your local sketchbook...`);
 
@@ -222,12 +235,19 @@ export async function importFromGooglePhotosPicker(
     const baseUrl = item.mediaFile!.baseUrl!;
     const fileName = item.mediaFile?.filename || `google-photo-${i + 1}.jpg`;
 
-    // Download reasonably sized image with EXIF intact when available (=w1600-h1600)
-    const imgRes = await fetch(`${baseUrl}=w1600-h1600`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+    const imgRes = await fetch(PHOTO_RELAY_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ url: `${baseUrl}=w1600-h1600` }),
       signal: callbacks?.signal,
     });
-    if (!imgRes.ok) continue;
+    if (!imgRes.ok) {
+      failedCount++;
+      continue;
+    }
 
     const blob = await imgRes.blob();
     const { photo } = await parseSingleImage(fileName, blob, undefined, undefined, 'google-picker', {
@@ -244,5 +264,5 @@ export async function importFromGooglePhotosPicker(
     headers: { Authorization: `Bearer ${accessToken}` },
   }).catch(() => {});
 
-  return { photos, blobs };
+  return { photos, blobs, failedCount };
 }

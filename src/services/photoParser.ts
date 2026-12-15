@@ -1,6 +1,7 @@
 import exifr from 'exifr';
 import JSZip from 'jszip';
 import type { LatLng, SketchPhoto } from '../types/sketchbook';
+import { findHeicExif, toDisplayableBlob } from './heicConverter';
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg',
@@ -107,7 +108,7 @@ async function parseSingleImage(
   let coords: LatLng | undefined;
 
   try {
-    const exif = (await exifr.parse(blob, {
+    const exif = (await exifr.parse((await findHeicExif(fileName, blob)) ?? blob, {
       gps: true,
       pick: [
         'DateTimeOriginal',
@@ -238,13 +239,10 @@ export async function parsePhotoFiles(
 
   const photos: SketchPhoto[] = [];
   const blobs: Record<string, Blob> = {};
-  let heicCount = 0;
+  let unconvertedCount = 0;
 
   for (let i = 0; i < rawImages.length; i++) {
     const img = rawImages[i];
-    const ext = getExt(img.name);
-    if (ext === 'heic' || ext === 'heif') heicCount++;
-
     const lowerName = img.name.toLowerCase();
     const withoutExt = lowerName.replace(/\.[^.]+$/, '');
     const sidecar = sidecars.get(lowerName) ?? sidecars.get(withoutExt);
@@ -256,14 +254,21 @@ export async function parsePhotoFiles(
       sidecar,
       'upload'
     );
+    let displayBlob = blob;
+    try {
+      displayBlob = await toDisplayableBlob(img.name, blob);
+      if (displayBlob !== blob) photo.mimeType = displayBlob.type;
+    } catch {
+      unconvertedCount++;
+    }
     photos.push(photo);
-    blobs[photo.id] = blob;
+    blobs[photo.id] = displayBlob;
     onProgress?.(i + 1, rawImages.length);
   }
 
-  if (heicCount > 0) {
+  if (unconvertedCount > 0) {
     warnings.push(
-      `${heicCount} HEIC/HEIF photo(s) detected. Their date & GPS were read, though some browsers cannot preview HEIC directly (JPEG/PNG/WebP preview best).`
+      `${unconvertedCount} iPhone photo(s) could not be converted to JPG. Their date & GPS were read, but the picture may not show in this browser.`
     );
   }
 

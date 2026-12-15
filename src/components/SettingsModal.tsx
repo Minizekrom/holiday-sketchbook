@@ -161,8 +161,8 @@ export function SettingsModal({
               </h3>
             </div>
             <p className="text-xs leading-relaxed text-[#6E655D]">
-              Optional — local album ZIP/folder upload already works with zero setup. If you want
-              direct Google Photos Picker sign-in, create a Web OAuth Client ID in Google Cloud
+              Already set up for this site, so you can leave this blank. To use your own Google Cloud
+              project instead, create a Web OAuth Client ID in Google Cloud
               Console, enable <strong>Google Photos Picker API</strong>, and add{' '}
               <code>{window.location.origin}</code> under Authorized JavaScript origins.
             </p>

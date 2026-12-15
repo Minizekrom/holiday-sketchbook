@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "wandersketch-photo-relay",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-15",
+  // Off on purpose: the relay handles private photos, so it keeps no request logs
+  "observability": { "enabled": false }
+}

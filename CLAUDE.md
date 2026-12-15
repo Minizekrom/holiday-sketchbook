@@ -34,10 +34,13 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
   - Google Takeout Semantic Location History (`timelineObjects`, `placeVisit`, `activitySegment`, `waypointPath`, `transitPath` + `transitStops`)
   - Raw `Records.json` (`locations`) and `.gpx` tracks
 - `src/services/photoParser.ts` — Unpacks `.zip` archives, reads EXIF timestamps/GPS via `exifr`, and merges Google Takeout `.json` / `.supplemental-metadata.json` sidecars
+- `src/services/heicConverter.ts` — Converts iPhone HEIC photos to JPEG on import (`heic-to`, loaded only when needed) and finds their EXIF block when `exifr` cannot
 - `src/services/tripAssembler.ts` — Filters timeline to holiday date range, stitches `timelinePath` breadcrumbs into sparse routes, computes Haversine distances & flight arcs, matches photos to days & stops, and computes `DayStats`
 - `src/services/storage.ts` — IndexedDB (`wandersketch-db`) persistence for trips, photo blobs, settings, and geocode cache + JSON backup export/import
 - `src/services/geocoder.ts` — Polite OpenStreetMap Nominatim reverse geocoder (cached, 1.1s spacing, cancellable)
-- `src/services/googlePhotosPicker.ts` — Optional Google Identity Services + Google Photos Picker API client
+- `src/config.ts` — Built-in Google OAuth Client ID (public) and photo relay address
+- `src/services/googlePhotosPicker.ts` — Optional Google Identity Services + Google Photos Picker API client; downloads photos through the relay
+- `relay/worker.js` — Cloudflare Worker that passes picked photos from Google to the app (Google blocks direct downloads from web pages). Stores and logs nothing. Not deployed by the GitHub workflow
 - `src/services/geminiService.ts` — Optional user-key Gemini REST API client for daily journal summaries and Polaroid captions
 - `src/services/__tests__/timelineAndAssembler.test.ts` — Unit tests for parsers and trip assembly
 - `src/data/demoTrip.ts` — Built-in 3-day "Autumn in Kansai" demo trip with inline SVG postcards
@@ -57,6 +60,6 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 ## Technical Constraints & Pitfalls
 1. **Keep `base: './'` in `vite.config.ts`** — required so assets resolve under `/holiday-sketchbook/` on GitHub Pages and `/` locally.
 2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly with `L.divIcon` to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
-3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, Google Photos Picker, or Gemini API calls using the user's own keys).
+3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, Google Photos Picker downloads through the no-storage relay in `relay/`, or Gemini API calls using the user's own keys).
 4. **Memory & large files** — Always revoke object URLs created for IndexedDB blobs (`usePhotoUrls.ts`). Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
 5. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.
