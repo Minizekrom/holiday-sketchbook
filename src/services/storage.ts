@@ -1,0 +1,141 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type HolidayTrip,
+} from '../types/sketchbook';
+
+interface WanderSketchDB extends DBSchema {
+  trips: {
+    key: string;
+    value: HolidayTrip;
+  };
+  photoBlobs: {
+    key: string;
+    value: { id: string; blob: Blob };
+  };
+  settings: {
+    key: string;
+    value: { key: string; value: AppSettings };
+  };
+  geocodeCache: {
+    key: string;
+    value: { key: string; name: string; address?: string };
+  };
+}
+
+let dbPromise: Promise<IDBPDatabase<WanderSketchDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<WanderSketchDB>> {
+  if (!dbPromise) {
+    dbPromise = openDB<WanderSketchDB>('wandersketch-db', 1, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains('trips')) {
+          db.createObjectStore('trips', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('photoBlobs')) {
+          db.createObjectStore('photoBlobs', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('settings')) {
+          db.createObjectStore('settings', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('geocodeCache')) {
+          db.createObjectStore('geocodeCache', { keyPath: 'key' });
+        }
+      },
+    });
+  }
+  return dbPromise;
+}
+
+export async function loadTrips(): Promise<HolidayTrip[]> {
+  const db = await getDb();
+  const trips = await db.getAll('trips');
+  return trips.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveTrip(trip: HolidayTrip): Promise<void> {
+  const db = await getDb();
+  await db.put('trips', { ...trip, updatedAt: new Date().toISOString() });
+}
+
+export async function deleteTrip(tripId: string, photoIds: string[]): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['trips', 'photoBlobs'], 'readwrite');
+  await tx.objectStore('trips').delete(tripId);
+  for (const pid of photoIds) {
+    await tx.objectStore('photoBlobs').delete(pid);
+  }
+  await tx.done;
+}
+
+export async function savePhotoBlobs(blobs: Record<string, Blob>): Promise<void> {
+  const entries = Object.entries(blobs);
+  if (entries.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('photoBlobs', 'readwrite');
+  for (const [id, blob] of entries) {
+    await tx.store.put({ id, blob });
+  }
+  await tx.done;
+}
+
+export async function getPhotoBlob(photoId: string): Promise<Blob | undefined> {
+  const db = await getDb();
+  const rec = await db.get('photoBlobs', photoId);
+  return rec?.blob;
+}
+
+export async function loadSettings(): Promise<AppSettings> {
+  const db = await getDb();
+  const rec = await db.get('settings', 'app');
+  if (!rec) return { ...DEFAULT_SETTINGS };
+  return { ...DEFAULT_SETTINGS, ...rec.value };
+}
+
+export async function saveSettings(settings: AppSettings): Promise<void> {
+  const db = await getDb();
+  await db.put('settings', { key: 'app', value: settings });
+}
+
+export async function getCachedGeocode(
+  key: string
+): Promise<{ name: string; address?: string } | undefined> {
+  const db = await getDb();
+  const rec = await db.get('geocodeCache', key);
+  return rec ? { name: rec.name, address: rec.address } : undefined;
+}
+
+export async function setCachedGeocode(
+  key: string,
+  name: string,
+  address?: string
+): Promise<void> {
+  const db = await getDb();
+  await db.put('geocodeCache', { key, name, address });
+}
+
+export function downloadTripBackup(trip: HolidayTrip): void {
+  const json = JSON.stringify(trip, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = trip.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  a.href = url;
+  a.download = `${safeName || 'wandersketch-trip'}.wandersketch.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export async function parseTripBackupFile(file: File): Promise<HolidayTrip> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as HolidayTrip;
+  if (!parsed || typeof parsed.id !== 'string' || !Array.isArray(parsed.days)) {
+    throw new Error('This file does not look like a valid WanderSketch trip backup.');
+  }
+  return {
+    ...parsed,
+    id: `trip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    updatedAt: new Date().toISOString(),
+  };
+}
