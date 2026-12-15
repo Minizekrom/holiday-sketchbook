@@ -85,6 +85,26 @@ export async function savePhotoBlobs(blobs: Record<string, Blob>): Promise<void>
   await tx.done;
 }
 
+export async function deletePhotoBlobs(photoIds: string[]): Promise<void> {
+  if (photoIds.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('photoBlobs', 'readwrite');
+  for (const id of photoIds) {
+    void tx.store.delete(id);
+    void tx.store.delete(thumbKey(id));
+  }
+  await tx.done;
+}
+
+/** Asks the browser not to clear trips and photos when the disk gets full. It may say no. */
+export async function protectStorage(): Promise<void> {
+  try {
+    if (!(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch {
+    // Not supported here, and everything else still works
+  }
+}
+
 export async function getPhotoBlob(photoId: string): Promise<Blob | undefined> {
   const db = await getDb();
   const rec = await db.get('photoBlobs', photoId);
@@ -136,16 +156,20 @@ export async function setCachedGeocode(
   await db.put('geocodeCache', { key, name, address });
 }
 
-export function downloadTripBackup(trip: HolidayTrip): void {
-  const json = JSON.stringify(trip, null, 2);
-  const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
+export function downloadFile(trip: HolidayTrip, file: Blob, ending: string): void {
+  const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   const safeName = trip.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   a.href = url;
-  a.download = `${safeName || 'wandersketch-trip'}.wandersketch.json`;
+  a.download = `${safeName || 'wandersketch-trip'}${ending}`;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  // The browser may still be copying a big backup, so keep it available for a while
+  setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000);
+}
+
+export function downloadTripBackup(trip: HolidayTrip): void {
+  const json = JSON.stringify(trip, null, 2);
+  downloadFile(trip, new Blob([json], { type: 'application/json' }), '.wandersketch.json');
 }
 
 export async function parseTripBackupFile(file: File): Promise<HolidayTrip> {

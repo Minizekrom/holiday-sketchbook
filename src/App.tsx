@@ -26,6 +26,7 @@ import {
   getPhotoBlob,
   loadSettings,
   loadTrips,
+  protectStorage,
   savePhotoBlobs,
   saveSettings,
   saveTrip,
@@ -97,6 +98,7 @@ export function App() {
         } else {
           setTrips(loadedTrips);
           setActiveTripId(loadedTrips[0].id);
+          if (loadedTrips.some((t) => !t.isDemo)) void protectStorage();
         }
       } catch {
         const demo = createDemoTrip();
@@ -262,6 +264,7 @@ export function App() {
     try {
       await savePhotoBlobs(blobs);
       await saveTrip(newTrip);
+      void protectStorage();
       setTrips((prev) => [newTrip, ...prev]);
       setActiveTripId(newTrip.id);
       setActiveView(newTrip.days.length > 0 ? 0 : 'overview');
@@ -339,6 +342,7 @@ export function App() {
 
   const handleImportTripBackup = async (imported: HolidayTrip) => {
     await saveTrip(imported);
+    void protectStorage();
     setTrips((prev) => [imported, ...prev]);
     setActiveTripId(imported.id);
     setActiveView('overview');

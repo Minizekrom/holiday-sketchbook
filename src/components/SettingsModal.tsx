@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
+  Archive,
   Cloud,
   Download,
+  Loader2,
   RotateCcw,
   Save,
   Sparkles,
@@ -9,13 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, HolidayTrip } from '../types/sketchbook';
-import { downloadTripBackup, parseTripBackupFile } from '../services/storage';
+import { downloadFile, downloadTripBackup, parseTripBackupFile } from '../services/storage';
+import { createTripBackup, restoreTripBackup } from '../services/tripBackup';
 
 interface SettingsModalProps {
   settings: AppSettings;
   activeTrip: HolidayTrip | null;
   onSaveSettings: (next: AppSettings) => void;
-  onImportTripBackup: (trip: HolidayTrip) => void;
+  onImportTripBackup: (trip: HolidayTrip) => Promise<void>;
   onRestoreDemo: () => void;
   onClose: () => void;
 }
@@ -30,28 +33,69 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const handleSave = () => {
     onSaveSettings(draft);
     onClose();
   };
 
+  const handleSaveFullBackup = async () => {
+    if (!activeTrip) return;
+    setBackupError(null);
+    setBackupBusy(true);
+    setBackupStatus('Collecting photos...');
+    try {
+      const { file, missingCount } = await createTripBackup(activeTrip, (done, total) =>
+        setBackupStatus(`Packing ${done} of ${total}...`)
+      );
+      const day = new Date().toLocaleDateString('en-CA');
+      downloadFile(activeTrip, file, `-${day}.wandersketch.zip`);
+      const size = file.size / 1e6;
+      setBackupStatus(
+        `Backup made (${size < 1000 ? `${Math.ceil(size)} MB` : `${(size / 1000).toFixed(1)} GB`}). Wait for the download to finish before closing the browser.`
+      );
+      if (missingCount > 0) {
+        setBackupError(
+          `${missingCount} photo(s) are no longer stored in this browser, so they are not in the backup.`
+        );
+      }
+    } catch (err) {
+      setBackupStatus(null);
+      setBackupError(err instanceof Error ? err.message : 'Could not make the backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const handleImportBackup = async (file: File | undefined) => {
     if (!file) return;
     setBackupError(null);
+    setBackupBusy(true);
+    setBackupStatus('Opening backup...');
     try {
-      const trip = await parseTripBackupFile(file);
-      onImportTripBackup(trip);
+      const trip = /\.zip$/i.test(file.name)
+        ? await restoreTripBackup(file, (done, total) =>
+            setBackupStatus(`Restoring photos, ${done} of ${total}...`)
+          )
+        : await parseTripBackupFile(file);
+      await onImportTripBackup(trip);
       onClose();
     } catch (err) {
-      setBackupError(err instanceof Error ? err.message : 'Could not import backup file.');
+      setBackupStatus(null);
+      setBackupError(err instanceof Error ? err.message : 'Could not open the backup.');
+    } finally {
+      setBackupBusy(false);
     }
   };
 
   return (
     <div
       className="fixed inset-0 z-[950] flex items-center justify-center bg-[#2B2623]/65 p-4 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={() => {
+        if (!backupBusy) onClose();
+      }}
     >
       <div
         className="paper-surface flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border-2 border-[#2B2623]/25 shadow-2xl"
@@ -72,6 +116,80 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
+          {/* Backup & Demo */}
+          <section className="space-y-3">
+            <h3 className="font-display text-base font-semibold text-[#2B2623]">
+              Backups &amp; Sample Trip
+            </h3>
+            <p className="text-xs leading-relaxed text-[#6E655D]">
+              Your trips are stored only in this browser. A full backup is one file with the trip,
+              your notes and every photo, which you can open here or on another computer.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {activeTrip && (
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => void handleSaveFullBackup()}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#C85A32] px-3 py-2 text-xs font-semibold text-[#FAF6EE] hover:bg-[#B24C27] disabled:opacity-45 cursor-pointer"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  Save Full Backup
+                </button>
+              )}
+              {activeTrip && (
+                <button
+                  type="button"
+                  onClick={() => downloadTripBackup(activeTrip)}
+                  className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export Without Photos (JSON)
+                </button>
+              )}
+
+              <label
+                className={`flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer ${
+                  backupBusy ? 'pointer-events-none opacity-45' : ''
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Open a Backup
+                <input
+                  type="file"
+                  accept=".zip,.json,application/zip,application/json"
+                  disabled={backupBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleImportBackup(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreDemo();
+                  onClose();
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Restore Kansai Sample Trip
+              </button>
+            </div>
+            {backupStatus && (
+              <p className="flex items-center gap-2 text-xs font-medium text-[#2D6A4F]">
+                {backupBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {backupStatus}
+              </p>
+            )}
+            {backupError && (
+              <p className="rounded bg-red-50 p-2 text-xs text-red-700">{backupError}</p>
+            )}
+          </section>
+
           {/* Units & Geocoding */}
           <section className="space-y-3">
             <h3 className="font-display text-base font-semibold text-[#2B2623]">
@@ -178,51 +296,6 @@ export function SettingsModal({
                 className="font-mono-ticket w-full rounded-lg border border-[#2B2623]/25 bg-[#FFFDF9] px-3 py-2 text-xs text-[#2B2623] focus:border-[#2563A6] focus:outline-none"
               />
             </div>
-          </section>
-
-          {/* Backup & Demo */}
-          <section className="space-y-3 border-t border-[#2B2623]/12 pt-4">
-            <h3 className="font-display text-base font-semibold text-[#2B2623]">
-              Backups &amp; Sample Trip
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {activeTrip && (
-                <button
-                  type="button"
-                  onClick={() => downloadTripBackup(activeTrip)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Export Current Trip JSON
-                </button>
-              )}
-
-              <label className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer">
-                <Upload className="h-3.5 w-3.5" />
-                Import Trip JSON
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={(e) => handleImportBackup(e.target.files?.[0])}
-                />
-              </label>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onRestoreDemo();
-                  onClose();
-                }}
-                className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Restore Kansai Sample Trip
-              </button>
-            </div>
-            {backupError && (
-              <p className="rounded bg-red-50 p-2 text-xs text-red-700">{backupError}</p>
-            )}
           </section>
         </div>
 

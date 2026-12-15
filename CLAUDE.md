@@ -39,6 +39,8 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `src/services/photoPlacement.ts` — Works out missing photo locations from the Timeline (`coordsEstimated`) and picks the stop for a photo
 - `src/services/tripAssembler.ts` — Filters timeline to holiday date range, stitches `timelinePath` breadcrumbs into sparse routes, computes Haversine distances & flight arcs, matches photos to days & stops, and computes `DayStats`
 - `src/services/storage.ts` — IndexedDB (`wandersketch-db`) persistence for trips, photo blobs, settings, and geocode cache + JSON backup export/import
+- `src/services/tripBackup.ts` — Full backup of a trip with its photos (`.wandersketch.zip`) and restoring it as a separate copy with new photo ids
+- `src/utils/zipArchive.ts` — ZIP reader/writer that never loads the whole file into memory and handles backups over 4 GB
 - `src/services/geocoder.ts` — Polite OpenStreetMap Nominatim reverse geocoder (cached, 1.1s spacing, cancellable)
 - `src/config.ts` — Built-in Google OAuth Client ID (public) and photo relay address
 - `src/services/googlePhotosPicker.ts` — Optional Google Identity Services + Google Photos Picker API client; downloads photos through the relay
