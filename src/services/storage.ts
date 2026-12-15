@@ -65,6 +65,7 @@ export async function deleteTrip(tripId: string, photoIds: string[]): Promise<vo
   await tx.objectStore('trips').delete(tripId);
   for (const pid of photoIds) {
     await tx.objectStore('photoBlobs').delete(pid);
+    await tx.objectStore('photoBlobs').delete(thumbKey(pid));
   }
   await tx.done;
 }
@@ -84,6 +85,22 @@ export async function getPhotoBlob(photoId: string): Promise<Blob | undefined> {
   const db = await getDb();
   const rec = await db.get('photoBlobs', photoId);
   return rec?.blob;
+}
+
+// Previews share the photo store under their own key, which avoids a database upgrade
+const thumbKey = (photoId: string) => `${photoId}#thumb`;
+
+export async function getPhotoThumbs(photoIds: string[]): Promise<Map<string, Blob>> {
+  const db = await getDb();
+  const tx = db.transaction('photoBlobs');
+  const found = await Promise.all(photoIds.map((id) => tx.store.get(thumbKey(id))));
+  await tx.done;
+  return new Map(photoIds.flatMap((id, i) => (found[i] ? [[id, found[i].blob] as const] : [])));
+}
+
+export async function savePhotoThumb(photoId: string, blob: Blob): Promise<void> {
+  const db = await getDb();
+  await db.put('photoBlobs', { id: thumbKey(photoId), blob });
 }
 
 export async function loadSettings(): Promise<AppSettings> {

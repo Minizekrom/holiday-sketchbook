@@ -9,6 +9,7 @@ import type {
   TimelineStop,
   TransportMode,
 } from '../types/sketchbook';
+import { clusterPins } from '../utils/clusterPins';
 import {
   formatDistance,
   formatDuration,
@@ -29,6 +30,10 @@ interface SketchMapProps {
   heightClass?: string;
 }
 
+// Shared so an omitted prop does not look like a change on every render
+const NO_PHOTOS: string[] = [];
+const NO_PATH: Array<{ lat: number; lng: number; time: string }> = [];
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -41,8 +46,8 @@ export function SketchMap({
   entries,
   photos,
   photoUrls,
-  unmatchedPhotoIds = [],
-  rawPathPoints = [],
+  unmatchedPhotoIds = NO_PHOTOS,
+  rawPathPoints = NO_PATH,
   selectedEntryId,
   onSelectEntry,
   onSelectPhoto,
@@ -52,10 +57,26 @@ export function SketchMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const photoLayerRef = useRef<L.LayerGroup | null>(null);
+  const onSelectEntryRef = useRef(onSelectEntry);
+  const onSelectPhotoRef = useRef(onSelectPhoto);
+  onSelectEntryRef.current = onSelectEntry;
+  onSelectPhotoRef.current = onSelectPhoto;
   const entryBoundsRef = useRef<Map<string, L.LatLngBounds>>(new Map());
   const allBoundsRef = useRef<L.LatLngBounds | null>(null);
 
   const [hiddenModes, setHiddenModes] = useState<Set<TransportMode>>(new Set());
+
+  const pinnedPhotos = useMemo(() => {
+    const ids = new Set(unmatchedPhotoIds);
+    for (const e of entries) {
+      if (e.kind === 'stop') for (const id of e.stop.photoIds) ids.add(id);
+    }
+    return [...ids].flatMap((id) => {
+      const photo = photos[id];
+      return photo?.coords ? [{ photo, coords: photo.coords }] : [];
+    });
+  }, [entries, unmatchedPhotoIds, photos]);
 
   const modesPresent = useMemo(() => {
     const set = new Set<TransportMode>();
@@ -94,6 +115,7 @@ export function SketchMap({
     const group = L.layerGroup().addTo(map);
     mapRef.current = map;
     layerGroupRef.current = group;
+    photoLayerRef.current = L.layerGroup().addTo(map);
 
     const ro = new ResizeObserver(() => {
       map.invalidateSize();
@@ -105,10 +127,11 @@ export function SketchMap({
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      photoLayerRef.current = null;
     };
   }, []);
 
-  // Render routes, stops, and photo markers
+  // Render routes and stops
   useEffect(() => {
     const map = mapRef.current;
     const group = layerGroupRef.current;
@@ -174,7 +197,7 @@ export function SketchMap({
         </div>
       `;
       line.bindTooltip(tooltipHtml, { sticky: true });
-      line.on('click', () => onSelectEntry?.(route.id));
+      line.on('click', () => onSelectEntryRef.current?.(route.id));
 
       // Draw tiny station dots along public transit routes
       if (route.transitStops && route.transitStops.length > 0) {
@@ -248,47 +271,14 @@ export function SketchMap({
           }
         </div>
       `);
-      marker.on('click', () => onSelectEntry?.(stop.id));
+      marker.on('click', () => onSelectEntryRef.current?.(stop.id));
 
       entryBoundsRef.current.set(stop.id, L.latLngBounds([pos]));
       boundsPoints.push(pos);
     }
 
-    // 4. Geotagged photo pins (small Polaroid thumbnails on the map)
-    const dayPhotoIds = new Set<string>(unmatchedPhotoIds);
-    for (const entry of entries) {
-      if (entry.kind === 'stop') {
-        for (const pid of entry.stop.photoIds) dayPhotoIds.add(pid);
-      }
-    }
-
-    for (const pid of dayPhotoIds) {
-      const p = photos[pid];
-      const url = photoUrls[pid];
-      if (!p?.coords || !url) continue;
-      const pos: L.LatLngExpression = [p.coords.lat, p.coords.lng];
-      const icon = L.divIcon({
-        className: 'sketch-photo-pin',
-        html: `
-          <div style="
-            width: 30px;
-            height: 34px;
-            background: #FFFDF9;
-            padding: 2px 2px 7px 2px;
-            border: 1px ${p.coordsEstimated ? 'dashed' : 'solid'} rgba(43,38,35,${p.coordsEstimated ? 0.7 : 0.35});
-            box-shadow: 0 3px 8px rgba(43,38,35,0.28);
-            transform: translate(-50%, -100%) rotate(${p.tiltDeg}deg);
-            cursor: pointer;
-          ">
-            <img src="${url}" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
-          </div>
-        `,
-        iconSize: [0, 0],
-      });
-      const marker = L.marker(pos, { icon, zIndexOffset: 100 }).addTo(group);
-      marker.on('click', () => onSelectPhoto?.(pid));
-      boundsPoints.push(pos);
-    }
+    // Include photo locations when choosing what the map shows
+    for (const { coords } of pinnedPhotos) boundsPoints.push([coords.lat, coords.lng]);
 
     if (boundsPoints.length > 0) {
       const allBounds = L.latLngBounds(boundsPoints);
@@ -300,7 +290,81 @@ export function SketchMap({
       allBoundsRef.current = null;
       map.setView([35.0116, 135.7681], 12);
     }
-  }, [entries, photos, photoUrls, unmatchedPhotoIds, rawPathPoints, hiddenModes, selectedEntryId, distanceUnit, onSelectEntry, onSelectPhoto]);
+  }, [entries, pinnedPhotos, rawPathPoints, hiddenModes, selectedEntryId, distanceUnit]);
+
+  // Render photo pins: only those in view, with overlapping photos grouped into one
+  useEffect(() => {
+    const map = mapRef.current;
+    const layer = photoLayerRef.current;
+    if (!map || !layer) return;
+
+    const draw = () => {
+      layer.clearLayers();
+      const view = map.getBounds().pad(0.15);
+      const byId = new Map(pinnedPhotos.map((p) => [p.photo.id, p]));
+      const visible = pinnedPhotos.flatMap(({ photo, coords }) => {
+        if (!view.contains([coords.lat, coords.lng])) return [];
+        const { x, y } = map.project([coords.lat, coords.lng]);
+        return [{ id: photo.id, x, y }];
+      });
+
+      for (const { ids } of clusterPins(visible)) {
+        const coverId = ids.find((id) => photoUrls[id]);
+        if (!coverId) continue;
+        const { photo, coords } = byId.get(coverId)!;
+        const border = photo.coordsEstimated
+          ? '1px dashed rgba(43,38,35,0.7)'
+          : '1px solid rgba(43,38,35,0.35)';
+        const badge =
+          ids.length > 1
+            ? `<span style="
+                position: absolute; top: -8px; right: -10px; min-width: 18px; padding: 0 4px;
+                border-radius: 9999px; background: #C85A32; color: #FAF6EE;
+                font: 700 11px/18px 'Fraunces', serif; text-align: center;
+              ">${ids.length}</span>`
+            : '';
+        const icon = L.divIcon({
+          className: 'sketch-photo-pin',
+          html: `
+            <div style="
+              position: relative;
+              width: 30px;
+              height: 34px;
+              background: #FFFDF9;
+              padding: 2px 2px 7px 2px;
+              border: ${border};
+              box-shadow: 0 3px 8px rgba(43,38,35,0.28);
+              transform: translate(-50%, -100%) rotate(${photo.tiltDeg}deg);
+              cursor: pointer;
+            ">
+              <img src="${photoUrls[coverId]}" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+              ${badge}
+            </div>
+          `,
+          iconSize: [0, 0],
+        });
+        L.marker([coords.lat, coords.lng], { icon, zIndexOffset: 100 })
+          .on('click', () => {
+            const bounds = L.latLngBounds(
+              ids.map((id) => {
+                const c = byId.get(id)!.coords;
+                return [c.lat, c.lng] as L.LatLngTuple;
+              })
+            );
+            const zoom = Math.min(map.getBoundsZoom(bounds, false, L.point(60, 60)), 18);
+            if (ids.length > 1 && zoom > map.getZoom()) map.flyTo(bounds.getCenter(), zoom, { duration: 0.5 });
+            else onSelectPhotoRef.current?.(coverId);
+          })
+          .addTo(layer);
+      }
+    };
+
+    draw();
+    map.on('moveend', draw);
+    return () => {
+      map.off('moveend', draw);
+    };
+  }, [pinnedPhotos, photoUrls]);
 
   // Smoothly pan/zoom when selectedEntryId changes
   useEffect(() => {

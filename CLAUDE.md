@@ -46,7 +46,9 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `src/services/geminiService.ts` — Optional user-key Gemini REST API client for daily journal summaries and Polaroid captions
 - `src/services/__tests__/timelineAndAssembler.test.ts` — Unit tests for parsers and trip assembly
 - `src/data/demoTrip.ts` — Built-in 3-day "Autumn in Kansai" demo trip with inline SVG postcards
-- `src/hooks/usePhotoUrls.ts` — Resolves photo blobs from IndexedDB to object URLs and revokes them on unmount
+- `src/hooks/usePhotoThumbs.ts` — Small preview URLs for every photo, made once in a worker (`thumbnailQueue.ts`) and saved in IndexedDB under `<photoId>#thumb`
+- `src/hooks/useFullPhotoUrl.ts` — Loads one original photo, only while it is open in the viewer
+- `src/utils/clusterPins.ts` — Groups overlapping photo pins on maps
 - `src/components/`:
   - `SketchMap.tsx` — Direct Leaflet map wrapper with custom `L.divIcon` markers, transport-styled polylines, and `ResizeObserver`
   - `DaySpread.tsx` — Two-column open-notebook daily view
@@ -63,5 +65,5 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 1. **Keep `base: './'` in `vite.config.ts`** — required so assets resolve under `/holiday-sketchbook/` on GitHub Pages and `/` locally.
 2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly with `L.divIcon` to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
 3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, Google Photos Picker downloads through the no-storage relay in `relay/`, or Gemini API calls using the user's own keys).
-4. **Memory & large files** — Always revoke object URLs created for IndexedDB blobs (`usePhotoUrls.ts`). Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
+4. **Memory & large files** — Never show originals in lists, maps or print; use the previews from `usePhotoThumbs`, because full-size albums crash the browser. `PrintSketchbookView` is only mounted while printing. Revoke object URLs created for IndexedDB blobs. Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
 5. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.

@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SketchPhoto, TimelineStop } from '../types/sketchbook';
+import { useFullPhotoUrl } from '../hooks/useFullPhotoUrl';
 import { formatClockTime } from '../utils/transportMeta';
 
 interface PhotoLightboxProps {
@@ -39,7 +40,8 @@ export function PhotoLightbox({
 }: PhotoLightboxProps) {
   const photoId = photoIds[currentIndex];
   const photo = photos[photoId];
-  const url = photoUrls[photoId];
+  // Show the preview until the original is ready
+  const url = useFullPhotoUrl(photo) ?? photoUrls[photoId];
 
   const [captionDraft, setCaptionDraft] = useState(photo?.caption ?? '');
   const [aiBusy, setAiBusy] = useState(false);

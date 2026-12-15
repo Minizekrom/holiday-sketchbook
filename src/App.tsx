@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BookOpen,
   ChevronLeft,
@@ -33,7 +34,7 @@ import { createDemoTrip } from './data/demoTrip';
 import { geocodeUnnamedStopsInTrip } from './services/geocoder';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
 import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
-import { usePhotoUrls } from './hooks/usePhotoUrls';
+import { usePhotoThumbs } from './hooks/usePhotoThumbs';
 import { formatShortDate, TRANSPORT_META } from './utils/transportMeta';
 import { TripOverview } from './components/TripOverview';
 import { DaySpread } from './components/DaySpread';
@@ -41,6 +42,8 @@ import { ImportWizardModal } from './components/ImportWizardModal';
 import { AddPhotosModal } from './components/AddPhotosModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PrintSketchbookView } from './components/PrintSketchbookView';
+
+const NO_PHOTOS: Record<string, SketchPhoto> = {};
 
 export function App() {
   const [trips, setTrips] = useState<HolidayTrip[]>([]);
@@ -116,7 +119,38 @@ export function App() {
     [trips, activeTripId]
   );
 
-  const photoUrls = usePhotoUrls(activeTrip?.photos ?? {});
+  const { thumbUrls: photoUrls, remaining: previewsLeft } = usePhotoThumbs(
+    activeTrip?.photos ?? NO_PHOTOS
+  );
+
+  // The print pages hold every photo, so they only exist while printing
+  const [printing, setPrinting] = useState(false);
+  const handlePrint = useCallback(async () => {
+    flushSync(() => setPrinting(true));
+    const images = document.querySelectorAll<HTMLImageElement>('.print-only img');
+    await Promise.all([...images].map((img) => img.decode().catch(() => {})));
+    window.print();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        void handlePrint();
+      }
+    };
+    // Covers printing from the browser menu
+    const onBeforePrint = () => flushSync(() => setPrinting(true));
+    const onAfterPrint = () => setPrinting(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, [handlePrint]);
 
   // Keyboard Left/Right day navigation
   useEffect(() => {
@@ -563,7 +597,7 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => void handlePrint()}
               title="Print or Save Sketchbook as PDF"
               className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
             >
@@ -648,6 +682,15 @@ export function App() {
             >
               Stop
             </button>
+          </div>
+        </div>
+      )}
+
+      {previewsLeft > 0 && (
+        <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center gap-2 rounded-xl border border-[#2D6A4F]/30 bg-[#E6F2EC] px-4 py-2 text-xs text-[#1F4B38]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Preparing photo previews, {previewsLeft} to go. This only happens once per photo.
           </div>
         </div>
       )}
@@ -739,11 +782,13 @@ export function App() {
       </main>
 
       {/* Print-Only Full Multi-Page Sketchbook */}
-      <PrintSketchbookView
-        trip={activeTrip}
-        photoUrls={photoUrls}
-        distanceUnit={settings.distanceUnit}
-      />
+      {printing && (
+        <PrintSketchbookView
+          trip={activeTrip}
+          photoUrls={photoUrls}
+          distanceUnit={settings.distanceUnit}
+        />
+      )}
 
       {/* Modals */}
       {showImport && (
