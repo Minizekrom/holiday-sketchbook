@@ -15,6 +15,12 @@ export interface LatLng {
   lng: number;
 }
 
+/** From `at` (epoch ms) onwards, local time was `minutes` ahead of UTC. */
+export interface UtcOffset {
+  at: number;
+  minutes: number;
+}
+
 export interface TransitStop {
   name: string;
   coords?: LatLng;
@@ -28,8 +34,11 @@ export interface TimelineStop {
   placeId?: string;
   semanticType?: string;
   coords: LatLng;
+  /** Local time at the stop, without a zone */
   startTime: string;
   endTime: string;
+  /** Real start, to keep the order right when a day crosses time zones */
+  startUtc?: string;
   durationMinutes: number;
   note?: string;
   photoIds: string[];
@@ -42,6 +51,7 @@ export interface TimelineRoute {
   rawActivityType?: string;
   startTime: string;
   endTime: string;
+  startUtc?: string;
   durationMinutes: number;
   distanceMeters: number;
   startCoords: LatLng;
@@ -60,6 +70,8 @@ export interface SketchPhoto {
   fileName: string;
   takenAt?: string;
   coords?: LatLng;
+  /** True when coords were worked out from the Timeline instead of the photo itself */
+  coordsEstimated?: boolean;
   caption?: string;
   aiGeneratedCaption?: boolean;
   source: 'upload' | 'google-picker' | 'demo';
@@ -112,6 +124,8 @@ export interface HolidayTrip {
   createdAt: string;
   updatedAt: string;
   isDemo?: boolean;
+  /** Missing on trips saved before times were stored as holiday-local */
+  utcOffsets?: UtcOffset[];
   days: SketchbookDay[];
   photos: Record<string, SketchPhoto>;
 }
@@ -129,6 +143,7 @@ export interface ParsedTimelineData {
   routes: TimelineRoute[];
   pathPoints: Array<{ lat: number; lng: number; time: string }>;
   detectedFormats: string[];
+  utcOffsets: UtcOffset[];
   minDate?: string;
   maxDate?: string;
 }

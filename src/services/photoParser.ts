@@ -2,6 +2,7 @@ import exifr from 'exifr';
 import JSZip from 'jszip';
 import type { LatLng, SketchPhoto } from '../types/sketchbook';
 import { findHeicExif, toDisplayableBlob } from './heicConverter';
+import { wallClock } from './holidayTime';
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg',
@@ -104,7 +105,7 @@ async function parseSingleImage(
   source: 'upload' | 'google-picker',
   extraMeta?: { takenAt?: string; caption?: string }
 ): Promise<{ photo: SketchPhoto; blob: Blob }> {
-  let takenAt: string | undefined = extraMeta?.takenAt;
+  let takenAt: string | undefined;
   let coords: LatLng | undefined;
 
   try {
@@ -124,10 +125,11 @@ async function parseSingleImage(
     if (exif) {
       const dt = exif.DateTimeOriginal ?? exif.CreateDate ?? exif.ModifyDate;
       if (!takenAt && dt instanceof Date && !Number.isNaN(dt.getTime())) {
-        takenAt = dt.toISOString();
+        // Cameras store the local time where the photo was taken
+        takenAt = wallClock(dt);
       } else if (!takenAt && typeof dt === 'string') {
         const parsed = new Date(dt);
-        if (!Number.isNaN(parsed.getTime())) takenAt = parsed.toISOString();
+        if (!Number.isNaN(parsed.getTime())) takenAt = wallClock(parsed);
       }
 
       if (
@@ -145,7 +147,7 @@ async function parseSingleImage(
   }
 
   if (!takenAt) {
-    takenAt = extractSidecarDate(sidecar);
+    takenAt = extraMeta?.takenAt ?? extractSidecarDate(sidecar);
   }
   if (!takenAt && lastModified && lastModified > 0) {
     const d = new Date(lastModified);

@@ -35,6 +35,8 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
   - Raw `Records.json` (`locations`) and `.gpx` tracks
 - `src/services/photoParser.ts` — Unpacks `.zip` archives, reads EXIF timestamps/GPS via `exifr`, and merges Google Takeout `.json` / `.supplemental-metadata.json` sidecars
 - `src/services/heicConverter.ts` — Converts iPhone HEIC photos to JPEG on import (`heic-to`, loaded only when needed) and finds their EXIF block when `exifr` cannot
+- `src/services/holidayTime.ts` — Stores times as local to the place, without a zone (`2025-06-10T16:00:00`), using an offline time zone lookup. Times still ending in `Z` are not localised yet
+- `src/services/photoPlacement.ts` — Works out missing photo locations from the Timeline (`coordsEstimated`) and picks the stop for a photo
 - `src/services/tripAssembler.ts` — Filters timeline to holiday date range, stitches `timelinePath` breadcrumbs into sparse routes, computes Haversine distances & flight arcs, matches photos to days & stops, and computes `DayStats`
 - `src/services/storage.ts` — IndexedDB (`wandersketch-db`) persistence for trips, photo blobs, settings, and geocode cache + JSON backup export/import
 - `src/services/geocoder.ts` — Polite OpenStreetMap Nominatim reverse geocoder (cached, 1.1s spacing, cancellable)
@@ -50,7 +52,7 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
   - `DaySpread.tsx` — Two-column open-notebook daily view
   - `TripOverview.tsx` — Cover page, full-trip atlas, transport ledger, and day postcard grid
   - `StopCard.tsx`, `TransitLegCard.tsx`, `PolaroidCard.tsx`, `PhotoLightbox.tsx`
-  - `ImportWizardModal.tsx`, `SettingsModal.tsx`, `PrintSketchbookView.tsx`
+  - `ImportWizardModal.tsx`, `AddPhotosModal.tsx` (both use `PhotoImportPanel.tsx`), `SettingsModal.tsx`, `PrintSketchbookView.tsx`
 
 ## Design System & Conventions
 - **Aesthetic:** Illustrated travel sketchbook — warm cotton paper (`#FAF6EE`), desk parchment (`#EAE0CE`), deep charcoal ink (`#2B2623`), muted graphite (`#6E655D`), terracotta accent (`#C85A32`).

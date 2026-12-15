@@ -85,9 +85,9 @@ export function SketchMap({
       attributionControl: true,
     });
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19,
     }).addTo(map);
 
@@ -275,7 +275,7 @@ export function SketchMap({
             height: 34px;
             background: #FFFDF9;
             padding: 2px 2px 7px 2px;
-            border: 1px solid rgba(43,38,35,0.35);
+            border: 1px ${p.coordsEstimated ? 'dashed' : 'solid'} rgba(43,38,35,${p.coordsEstimated ? 0.7 : 0.35});
             box-shadow: 0 3px 8px rgba(43,38,35,0.28);
             transform: translate(-50%, -100%) rotate(${p.tiltDeg}deg);
             cursor: pointer;

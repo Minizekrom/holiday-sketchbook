@@ -5,7 +5,9 @@ import type {
   TimelineStop,
   TransitStop,
   TransportMode,
+  UtcOffset,
 } from '../types/sketchbook';
+import { collectOffsets, toHolidayTime } from './holidayTime';
 
 /**
  * Normalizes Google Maps activity / transport strings across Timeline.json
@@ -219,7 +221,13 @@ function parseSemanticSegments(
     if (Array.isArray(seg.timelinePath)) {
       for (const pt of seg.timelinePath as Array<Record<string, unknown>>) {
         const coords = parseCoords(pt?.point ?? pt);
-        const time = parseTimestamp(pt?.time);
+        // iPhone exports give minutes since the segment started instead of a time
+        const offsetMin = Number(pt?.durationMinutesOffsetFromStartTime ?? NaN);
+        const time =
+          parseTimestamp(pt?.time) ??
+          (startTime && Number.isFinite(offsetMin)
+            ? new Date(new Date(startTime).getTime() + offsetMin * 60_000).toISOString()
+            : null);
         if (coords && time) {
           pathPoints.push({ lat: coords.lat, lng: coords.lng, time });
         }
@@ -240,7 +248,8 @@ function parseSemanticSegments(
               : undefined;
         const semanticType =
           typeof top.semanticType === 'string' ? top.semanticType : undefined;
-        const placeId = typeof top.placeId === 'string' ? top.placeId : undefined;
+        const rawPlaceId = top.placeId ?? top.placeID;
+        const placeId = typeof rawPlaceId === 'string' ? rawPlaceId : undefined;
 
         stops.push({
           id: makeId('stop', `${startTime}-${coords.lat.toFixed(5)}-${coords.lng.toFixed(5)}-${i}`),
@@ -475,6 +484,53 @@ function parseGpxContent(
   }
 }
 
+function dateSpan(
+  stops: TimelineStop[],
+  routes: TimelineRoute[],
+  pathPoints: ParsedTimelineData['pathPoints']
+): { minDate?: string; maxDate?: string } {
+  const entries = [...stops, ...routes].map((e) => e.startTime);
+  const times = entries.length > 0 ? entries : pathPoints.map((p) => p.time);
+  const dates = times.map(toLocalDateKey).filter(Boolean).sort();
+  return { minDate: dates[0], maxDate: dates[dates.length - 1] };
+}
+
+/** Converts every time to the local time of the place it happened. */
+function finishTimeline(
+  stops: TimelineStop[],
+  routes: TimelineRoute[],
+  pathPoints: ParsedTimelineData['pathPoints'],
+  detectedFormats: string[]
+): ParsedTimelineData {
+  const utcOffsets = collectOffsets([
+    ...stops.map((s) => ({ time: s.startTime, coords: s.coords })),
+    ...routes.map((r) => ({ time: r.startTime, coords: r.startCoords })),
+    ...routes.map((r) => ({ time: r.endTime, coords: r.endCoords })),
+    ...pathPoints.map((p) => ({ time: p.time, coords: p })),
+  ]);
+  const localStops = stops.map((s) => ({
+    ...s,
+    startUtc: s.startTime,
+    startTime: toHolidayTime(s.startTime, s.coords),
+    endTime: toHolidayTime(s.endTime, s.coords),
+  }));
+  const localRoutes = routes.map((r) => ({
+    ...r,
+    startUtc: r.startTime,
+    startTime: toHolidayTime(r.startTime, r.startCoords),
+    endTime: toHolidayTime(r.endTime, r.endCoords),
+  }));
+  const localPoints = pathPoints.map((p) => ({ ...p, time: toHolidayTime(p.time, p) }));
+  return {
+    stops: localStops,
+    routes: localRoutes,
+    pathPoints: localPoints,
+    detectedFormats,
+    utcOffsets,
+    ...dateSpan(localStops, localRoutes, localPoints),
+  };
+}
+
 /**
  * Pure parser for a single Timeline JSON or GPX string.
  */
@@ -495,11 +551,13 @@ export function parseTimelineContent(text: string, fileName: string): ParsedTime
     try {
       parsed = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      return { stops, routes, pathPoints, detectedFormats };
+      return { stops, routes, pathPoints, detectedFormats, utcOffsets: [] };
     }
 
-    if (Array.isArray(parsed.semanticSegments)) {
-      parseSemanticSegments(parsed.semanticSegments, stops, routes, pathPoints);
+    // Android wraps the segments in an object; iPhone exports the bare list
+    const segments = Array.isArray(parsed) ? parsed : parsed.semanticSegments;
+    if (Array.isArray(segments)) {
+      parseSemanticSegments(segments, stops, routes, pathPoints);
       detectedFormats.push('Google Maps Timeline (On-Device JSON)');
     }
     if (Array.isArray(parsed.timelineObjects)) {
@@ -512,32 +570,7 @@ export function parseTimelineContent(text: string, fileName: string): ParsedTime
     }
   }
 
-  const dates: string[] = [];
-  for (const s of stops) {
-    const d = toLocalDateKey(s.startTime);
-    if (d) dates.push(d);
-  }
-  for (const r of routes) {
-    const d = toLocalDateKey(r.startTime);
-    if (d) dates.push(d);
-  }
-  if (dates.length === 0) {
-    for (const p of pathPoints) {
-      const d = toLocalDateKey(p.time);
-      if (d) dates.push(d);
-    }
-  }
-
-  dates.sort();
-
-  return {
-    stops,
-    routes,
-    pathPoints,
-    detectedFormats,
-    minDate: dates[0],
-    maxDate: dates[dates.length - 1],
-  };
+  return finishTimeline(stops, routes, pathPoints, detectedFormats);
 }
 
 /**
@@ -547,6 +580,7 @@ export async function parseTimelineFiles(files: File[]): Promise<ParsedTimelineD
   const allStops: TimelineStop[] = [];
   const allRoutes: TimelineRoute[] = [];
   const allPathPoints: Array<{ lat: number; lng: number; time: string }> = [];
+  const allOffsets: UtcOffset[] = [];
   const formatSet = new Set<string>();
 
   for (const file of files) {
@@ -555,6 +589,7 @@ export async function parseTimelineFiles(files: File[]): Promise<ParsedTimelineD
     allStops.push(...res.stops);
     allRoutes.push(...res.routes);
     allPathPoints.push(...res.pathPoints);
+    allOffsets.push(...res.utcOffsets);
     for (const f of res.detectedFormats) formatSet.add(f);
   }
 
@@ -579,29 +614,14 @@ export async function parseTimelineFiles(files: File[]): Promise<ParsedTimelineD
   dedupedRoutes.sort((a, b) => a.startTime.localeCompare(b.startTime));
   allPathPoints.sort((a, b) => a.time.localeCompare(b.time));
 
-  const dates: string[] = [];
-  for (const s of dedupedStops) {
-    const d = toLocalDateKey(s.startTime);
-    if (d) dates.push(d);
-  }
-  for (const r of dedupedRoutes) {
-    const d = toLocalDateKey(r.startTime);
-    if (d) dates.push(d);
-  }
-  if (dates.length === 0) {
-    for (const p of allPathPoints) {
-      const d = toLocalDateKey(p.time);
-      if (d) dates.push(d);
-    }
-  }
-  dates.sort();
-
   return {
     stops: dedupedStops,
     routes: dedupedRoutes,
     pathPoints: allPathPoints,
     detectedFormats: Array.from(formatSet),
-    minDate: dates[0],
-    maxDate: dates[dates.length - 1],
+    utcOffsets: allOffsets
+      .sort((a, b) => a.at - b.at)
+      .filter((o, i, all) => i === 0 || o.minutes !== all[i - 1].minutes),
+    ...dateSpan(dedupedStops, dedupedRoutes, allPathPoints),
   };
 }

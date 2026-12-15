@@ -11,21 +11,10 @@ import type {
   TransportMode,
 } from '../types/sketchbook';
 import { formatDistance, TRANSPORT_META } from '../utils/transportMeta';
+import { haversineMeters } from '../utils/geo';
+import { collectOffsets, localizePhoto, photoToInstant } from './holidayTime';
+import { findStopForPhoto, Whereabouts } from './photoPlacement';
 import { toLocalDateKey } from './timelineParser';
-
-const EARTH_RADIUS_M = 6371000;
-
-export function haversineMeters(a: LatLng, b: LatLng): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const h =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
 
 export function polylineLengthMeters(points: LatLng[]): number {
   let total = 0;
@@ -267,8 +256,12 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
   const photoMap: Record<string, SketchPhoto> = {};
   const photosByDate = new Map<string, SketchPhoto[]>();
 
+  const whereabouts = new Whereabouts(filteredStops, filteredRoutes, filteredPathPoints);
+
   for (const rawPhoto of photos) {
-    const p: SketchPhoto = { ...rawPhoto };
+    const p: SketchPhoto = {
+      ...whereabouts.locate(localizePhoto(rawPhoto, timeline.utcOffsets)),
+    };
     let assignedDate: string | undefined;
 
     if (p.takenAt) {
@@ -332,35 +325,7 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
     // Match photos to stops on this day
     const unmatchedPhotoIds: string[] = [];
     for (const p of dayPhotos) {
-      let bestStop: TimelineStop | null = null;
-      let bestScore = Infinity;
-
-      for (const stop of dayStops) {
-        const stopStart = new Date(stop.startTime).getTime();
-        const stopEnd = new Date(stop.endTime).getTime();
-        const photoTime = p.takenAt ? new Date(p.takenAt).getTime() : NaN;
-        const timeMatch =
-          !Number.isNaN(photoTime) &&
-          photoTime >= stopStart - 15 * 60_000 &&
-          photoTime <= stopEnd + 15 * 60_000;
-
-        const gpsDist = p.coords ? haversineMeters(p.coords, stop.coords) : null;
-
-        if (timeMatch && (gpsDist === null || gpsDist <= 1500)) {
-          const score = gpsDist ?? 100;
-          if (score < bestScore) {
-            bestScore = score;
-            bestStop = stop;
-          }
-        } else if (gpsDist !== null && gpsDist <= 250) {
-          const score = 500 + gpsDist;
-          if (score < bestScore) {
-            bestScore = score;
-            bestStop = stop;
-          }
-        }
-      }
-
+      const bestStop = findStopForPhoto(p, dayStops);
       if (bestStop) {
         bestStop.photoIds.push(p.id);
         photoMap[p.id].assignedStopId = bestStop.id;
@@ -374,8 +339,10 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
       ...dayStops.map((stop): DayEntry => ({ kind: 'stop', stop })),
       ...dayRoutes.map((route): DayEntry => ({ kind: 'route', route })),
     ].sort((a, b) => {
-      const aTime = a.kind === 'stop' ? a.stop.startTime : a.route.startTime;
-      const bTime = b.kind === 'stop' ? b.stop.startTime : b.route.startTime;
+      const aItem = a.kind === 'stop' ? a.stop : a.route;
+      const bItem = b.kind === 'stop' ? b.stop : b.route;
+      const aTime = aItem.startUtc ?? aItem.startTime;
+      const bTime = bItem.startUtc ?? bItem.startTime;
       if (aTime !== bTime) return aTime.localeCompare(bTime);
       // Put stop before route if exact same timestamp
       return a.kind === 'stop' ? -1 : 1;
@@ -423,7 +390,126 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
     dateEnd,
     createdAt: now,
     updatedAt: now,
+    utcOffsets: timeline.utcOffsets,
     days,
     photos: photoMap,
+  };
+}
+
+export interface AddPhotosResult {
+  trip: HolidayTrip;
+  addedIds: string[];
+  duplicateCount: number;
+  outsideCount: number;
+}
+
+function photoKey(photo: SketchPhoto): string {
+  const seconds = photo.takenAt ? Math.floor(new Date(photo.takenAt).getTime() / 1000) : '';
+  return `${photo.fileName.toLowerCase()}|${seconds}`;
+}
+
+function emptyDay(date: string): SketchbookDay {
+  const stats = recomputeDayStats({ entries: [], unmatchedPhotoIds: [] });
+  return {
+    date,
+    dayNumber: 0,
+    title: '',
+    summary: buildDefaultDaySummary(stats),
+    entries: [],
+    unmatchedPhotoIds: [],
+    rawPathPoints: [],
+    stats,
+  };
+}
+
+/**
+ * Adds photos to a finished trip without touching titles, notes or existing photos.
+ * Photos with no date go on `fallbackDate`, the day the user is looking at.
+ */
+export function addPhotosToTrip(
+  trip: HolidayTrip,
+  newPhotos: SketchPhoto[],
+  fallbackDate: string
+): AddPhotosResult {
+  const entries = trip.days.flatMap((d) => d.entries);
+  const stops = entries.flatMap((e) => (e.kind === 'stop' ? [e.stop] : []));
+  const routes = entries.flatMap((e) => (e.kind === 'route' ? [e.route] : []));
+  const whereabouts = new Whereabouts(
+    stops,
+    routes,
+    trip.days.flatMap((d) => d.rawPathPoints)
+  );
+
+  // Older trips store real instants, so photos have to match that instead of holiday time
+  const legacyOffsets = trip.utcOffsets
+    ? null
+    : collectOffsets(stops.map((s) => ({ time: s.startTime, coords: s.coords })));
+  const prepare = (photo: SketchPhoto) =>
+    whereabouts.locate(
+      legacyOffsets
+        ? photoToInstant(photo, legacyOffsets)
+        : localizePhoto(photo, trip.utcOffsets ?? [])
+    );
+
+  const days = new Map(trip.days.map((d) => [d.date, d]));
+  const photos = { ...trip.photos };
+  const seen = new Set(Object.values(trip.photos).map(photoKey));
+  const addedIds: string[] = [];
+  let duplicateCount = 0;
+  let outsideCount = 0;
+
+  for (const raw of newPhotos) {
+    const photo = prepare(raw);
+    const key = photoKey(photo);
+    if (seen.has(key)) {
+      duplicateCount++;
+      continue;
+    }
+    const date = photo.takenAt ? toLocalDateKey(photo.takenAt) : fallbackDate;
+    if (!days.has(date) && (date < trip.dateStart || date > trip.dateEnd)) {
+      outsideCount++;
+      continue;
+    }
+    seen.add(key);
+
+    const day = days.get(date) ?? emptyDay(date);
+    const stop = findStopForPhoto(
+      photo,
+      day.entries.flatMap((e) => (e.kind === 'stop' ? [e.stop] : []))
+    );
+    const nextDay: SketchbookDay = {
+      ...day,
+      entries: day.entries.map((e) =>
+        e.kind === 'stop' && e.stop.id === stop?.id
+          ? { kind: 'stop', stop: { ...e.stop, photoIds: [...e.stop.photoIds, photo.id] } }
+          : e
+      ),
+      unmatchedPhotoIds: stop ? day.unmatchedPhotoIds : [...day.unmatchedPhotoIds, photo.id],
+    };
+    nextDay.stats = recomputeDayStats(nextDay);
+    // Refresh the automatic summary, but never one the user has written
+    if (day.summary === buildDefaultDaySummary(day.stats)) {
+      nextDay.summary = buildDefaultDaySummary(nextDay.stats);
+    }
+    days.set(date, nextDay);
+    photos[photo.id] = { ...photo, assignedDayDate: date, assignedStopId: stop?.id };
+    addedIds.push(photo.id);
+  }
+
+  return {
+    trip: {
+      ...trip,
+      photos,
+      days: [...days.values()]
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((d, i) => ({
+          ...d,
+          dayNumber: i + 1,
+          title: d.title || (d.dayNumber === 0 ? buildDefaultDayTitle(i + 1, []) : ''),
+        })),
+    },
+    addedIds,
+    duplicateCount,
+    outsideCount,
   };
 }

@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  ImagePlus,
   Loader2,
   Plus,
   Printer,
@@ -15,6 +16,7 @@ import {
   type AppSettings,
   type HolidayTrip,
   type SketchbookDay,
+  type SketchPhoto,
   type TimelineRoute,
   type TimelineStop,
 } from './types/sketchbook';
@@ -30,12 +32,13 @@ import {
 import { createDemoTrip } from './data/demoTrip';
 import { geocodeUnnamedStopsInTrip } from './services/geocoder';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
-import { recomputeDayStats } from './services/tripAssembler';
+import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
 import { usePhotoUrls } from './hooks/usePhotoUrls';
 import { formatShortDate, TRANSPORT_META } from './utils/transportMeta';
 import { TripOverview } from './components/TripOverview';
 import { DaySpread } from './components/DaySpread';
 import { ImportWizardModal } from './components/ImportWizardModal';
+import { AddPhotosModal } from './components/AddPhotosModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PrintSketchbookView } from './components/PrintSketchbookView';
 
@@ -47,6 +50,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
 
   const [showImport, setShowImport] = useState(false);
+  const [showAddPhotos, setShowAddPhotos] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone?: 'info' | 'error' } | null>(null);
 
@@ -119,7 +123,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (showImport || showSettings || !activeTrip) return;
+      if (showImport || showAddPhotos || showSettings || !activeTrip) return;
 
       if (e.key === 'ArrowRight') {
         if (activeView === 'overview' && activeTrip.days.length > 0) {
@@ -136,7 +140,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTrip, activeView, showImport, showSettings]);
+  }, [activeTrip, activeView, showImport, showAddPhotos, showSettings]);
 
   const updateActiveTrip = useCallback(
     (updater: (trip: HolidayTrip) => HolidayTrip) => {
@@ -206,6 +210,36 @@ export function App() {
       }
     } catch {
       notify('Failed to save sketchbook to local storage.', 'error');
+    }
+  };
+
+  const handleAddPhotos = async (photos: SketchPhoto[], blobs: Record<string, Blob>) => {
+    if (!activeTrip) return;
+    const openDay = typeof activeView === 'number' ? activeTrip.days[activeView] : undefined;
+    const { trip, addedIds, duplicateCount, outsideCount } = addPhotosToTrip(
+      activeTrip,
+      photos,
+      openDay?.date ?? activeTrip.days[0]?.date ?? activeTrip.dateStart
+    );
+
+    const message = [`Added ${addedIds.length} ${addedIds.length === 1 ? 'photo' : 'photos'}.`];
+    if (duplicateCount > 0) message.push(`${duplicateCount} already in this trip.`);
+    if (outsideCount > 0) message.push(`${outsideCount} taken outside the trip's dates.`);
+    if (addedIds.length === 0) {
+      notify(message.join(' '), 'error');
+      return;
+    }
+
+    try {
+      await savePhotoBlobs(Object.fromEntries(addedIds.map((id) => [id, blobs[id]])));
+      await saveTrip(trip);
+      setTrips((prev) => prev.map((t) => (t.id === trip.id ? trip : t)));
+      // A photo can add a missing day, so keep the same date open
+      if (openDay) setActiveView(trip.days.findIndex((d) => d.date === openDay.date));
+      setShowAddPhotos(false);
+      notify(message.join(' '));
+    } catch {
+      notify('Could not save the photos. Your browser storage may be full.', 'error');
     }
   };
 
@@ -514,6 +548,21 @@ export function App() {
 
             <button
               type="button"
+              onClick={() => setShowAddPhotos(true)}
+              disabled={geocodeStatus.active}
+              title={
+                geocodeStatus.active
+                  ? 'Wait until the stops have been named'
+                  : 'Add photos to this sketchbook'
+              }
+              className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-45 cursor-pointer"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Add Photos</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => window.print()}
               title="Print or Save Sketchbook as PDF"
               className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
@@ -705,6 +754,16 @@ export function App() {
             setShowSettings(true);
           }}
           onTripCreated={handleTripCreated}
+        />
+      )}
+
+      {showAddPhotos && (
+        <AddPhotosModal
+          trip={activeTrip}
+          settings={settings}
+          onClose={() => setShowAddPhotos(false)}
+          onOpenSettings={() => setShowSettings(true)}
+          onAdd={handleAddPhotos}
         />
       )}
 

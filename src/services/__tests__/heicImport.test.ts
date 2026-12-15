@@ -65,7 +65,7 @@ describe('iPhone HEIC photo import', () => {
 
     const { photos } = await parsePhotoFiles([fileOf(bytes, 'IMG_0004.HEIC', 'image/heic')]);
 
-    expect(photos[0].takenAt).toBe(new Date(2024, 6, 3, 10, 30).toISOString());
+    expect(photos[0].takenAt).toBe('2024-07-03T10:30:00');
   });
 
   it('does not convert a JPEG that only has a .heic name', async () => {
