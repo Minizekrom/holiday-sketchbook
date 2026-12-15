@@ -1,0 +1,62 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code when working on **WanderSketch** (`holiday-sketchbook`).
+
+## Project Overview
+**WanderSketch** is a 100% client-side, local-first illustrated holiday travel sketchbook web app where users upload their Google Maps Timeline exports and Google Photos albums (via local folder/ZIP upload or optional Google Photos Picker OAuth) to generate a day-by-day sketchbook with illustrated route maps, public transport legs/lines/stops, Polaroid photo galleries, editable journal notes, optional Gemini AI journaling, and PDF/print export.
+
+- **Live site:** https://minizekrom.github.io/holiday-sketchbook/
+- **GitHub repo:** https://github.com/Minizekrom/holiday-sketchbook
+- **Auto-deploy:** Pushing to `main` triggers `.github/workflows/deploy.yml`, which runs `npm ci`, `npm run build`, and deploys `./dist` to GitHub Pages.
+
+## Tech Stack
+- **Framework:** React 19 + TypeScript (strict) + Vite 6
+- **Styling:** Tailwind CSS v4 (`@tailwindcss/vite`) + custom sketchbook styles in `src/index.css`
+- **Maps:** `leaflet` directly (no `react-leaflet`)
+- **Parsing & Storage:** `exifr` (EXIF timestamps/GPS), `jszip` (Google Photos album ZIPs), `idb` (IndexedDB `wandersketch-db`), `lucide-react` (icons)
+- **Testing:** Vitest (`vitest run`)
+
+## Commands
+Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, use `;` instead of `&&`):
+- `npm install` — install dependencies
+- `npm run dev` — start Vite dev server (`http://localhost:5173`)
+- `npm test` — run Vitest unit tests
+- `npm run build` — run `tsc -b && vite build` (must pass before committing/pushing)
+
+## Repository Map
+- `vite.config.ts` — Vite config (`base: './'` is required for GitHub Pages subpath hosting)
+- `.github/workflows/deploy.yml` — GitHub Pages CI/CD workflow
+- `src/types/sketchbook.ts` — Core domain types (`HolidayTrip`, `SketchbookDay`, `TimelineStop`, `TimelineRoute`, `SketchPhoto`, `TransportMode`, `AppSettings`)
+- `src/utils/transportMeta.ts` — Mode labels, sketchbook ink colors, Leaflet dashArrays, emoji stamps, distance/duration/date formatters
+- `src/index.css` — Sketchbook design tokens, paper grain, `.ink-box`, `.polaroid-card`, `.tape-strip`, `.notebook-ruled`, `.transit-stamp`, `.sketch-map` warm atlas tile filter, and `@media print` rules
+- `src/services/timelineParser.ts` — Pure parser `parseTimelineContent` + `parseTimelineFiles` supporting:
+  - Modern on-device Android/iPhone `Timeline.json` (`semanticSegments`, `visit`, `activity`, `timelinePath`)
+  - Google Takeout Semantic Location History (`timelineObjects`, `placeVisit`, `activitySegment`, `waypointPath`, `transitPath` + `transitStops`)
+  - Raw `Records.json` (`locations`) and `.gpx` tracks
+- `src/services/photoParser.ts` — Unpacks `.zip` archives, reads EXIF timestamps/GPS via `exifr`, and merges Google Takeout `.json` / `.supplemental-metadata.json` sidecars
+- `src/services/tripAssembler.ts` — Filters timeline to holiday date range, stitches `timelinePath` breadcrumbs into sparse routes, computes Haversine distances & flight arcs, matches photos to days & stops, and computes `DayStats`
+- `src/services/storage.ts` — IndexedDB (`wandersketch-db`) persistence for trips, photo blobs, settings, and geocode cache + JSON backup export/import
+- `src/services/geocoder.ts` — Polite OpenStreetMap Nominatim reverse geocoder (cached, 1.1s spacing, cancellable)
+- `src/services/googlePhotosPicker.ts` — Optional Google Identity Services + Google Photos Picker API client
+- `src/services/geminiService.ts` — Optional user-key Gemini REST API client for daily journal summaries and Polaroid captions
+- `src/services/__tests__/timelineAndAssembler.test.ts` — Unit tests for parsers and trip assembly
+- `src/data/demoTrip.ts` — Built-in 3-day "Autumn in Kansai" demo trip with inline SVG postcards
+- `src/hooks/usePhotoUrls.ts` — Resolves photo blobs from IndexedDB to object URLs and revokes them on unmount
+- `src/components/`:
+  - `SketchMap.tsx` — Direct Leaflet map wrapper with custom `L.divIcon` markers, transport-styled polylines, and `ResizeObserver`
+  - `DaySpread.tsx` — Two-column open-notebook daily view
+  - `TripOverview.tsx` — Cover page, full-trip atlas, transport ledger, and day postcard grid
+  - `StopCard.tsx`, `TransitLegCard.tsx`, `PolaroidCard.tsx`, `PhotoLightbox.tsx`
+  - `ImportWizardModal.tsx`, `SettingsModal.tsx`, `PrintSketchbookView.tsx`
+
+## Design System & Conventions
+- **Aesthetic:** Illustrated travel sketchbook — warm cotton paper (`#FAF6EE`), desk parchment (`#EAE0CE`), deep charcoal ink (`#2B2623`), muted graphite (`#6E655D`), terracotta accent (`#C85A32`).
+- **Typography:** `Fraunces` (headings), `Caveat` (handwritten captions & margin notes), `Lora` (body prose), `JetBrains Mono` (transit times, tickets, distances).
+- **Print / PDF:** Keep interactive controls marked with `.no-print` and maintain `PrintSketchbookView.tsx` (`.print-only`) for clean multi-page PDF export.
+
+## Technical Constraints & Pitfalls
+1. **Keep `base: './'` in `vite.config.ts`** — required so assets resolve under `/holiday-sketchbook/` on GitHub Pages and `/` locally.
+2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly with `L.divIcon` to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
+3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, Google Photos Picker, or Gemini API calls using the user's own keys).
+4. **Memory & large files** — Always revoke object URLs created for IndexedDB blobs (`usePhotoUrls.ts`). Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
+5. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.
