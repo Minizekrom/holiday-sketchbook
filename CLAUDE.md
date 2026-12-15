@@ -28,7 +28,7 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `.github/workflows/deploy.yml` — GitHub Pages CI/CD workflow
 - `src/types/sketchbook.ts` — Core domain types (`HolidayTrip`, `SketchbookDay`, `TimelineStop`, `TimelineRoute`, `SketchPhoto`, `TransportMode`, `AppSettings`)
 - `src/utils/transportMeta.ts` — Mode labels, sketchbook ink colors, Leaflet dashArrays, emoji stamps, distance/duration/date formatters
-- `src/index.css` — Sketchbook design tokens, paper grain, `.ink-box`, `.polaroid-card`, `.tape-strip`, `.notebook-ruled`, `.transit-stamp`, `.sketch-map` warm atlas tile filter, and `@media print` rules
+- `src/index.css` — Sketchbook design tokens, paper grain, `.ink-box`, `.polaroid-card`, `.tape-strip`, `.notebook-ruled`, `.transit-stamp`, `.sketch-map`, and `@media print` rules
 - `src/services/timelineParser.ts` — Pure parser `parseTimelineContent` + `parseTimelineFiles` supporting:
   - Modern on-device Android/iPhone `Timeline.json` (`semanticSegments`, `visit`, `activity`, `timelinePath`)
   - Google Takeout Semantic Location History (`timelineObjects`, `placeVisit`, `activitySegment`, `waypointPath`, `transitPath` + `transitStops`)
@@ -48,9 +48,11 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `src/data/demoTrip.ts` — Built-in 3-day "Autumn in Kansai" demo trip with inline SVG postcards
 - `src/hooks/usePhotoThumbs.ts` — Small preview URLs for every photo, made once in a worker (`thumbnailQueue.ts`) and saved in IndexedDB under `<photoId>#thumb`
 - `src/hooks/useFullPhotoUrl.ts` — Loads one original photo, only while it is open in the viewer
+- `src/hooks/useStableCallback.ts` — Unchanging callbacks so memoised cards skip redraws
 - `src/utils/clusterPins.ts` — Groups overlapping photo pins on maps
 - `src/components/`:
-  - `SketchMap.tsx` — Direct Leaflet map wrapper with custom `L.divIcon` markers, transport-styled polylines, and `ResizeObserver`
+  - `SketchMap.tsx` — Direct Leaflet map wrapper with `ResizeObserver`. Routes and pins share one canvas: `mapRoutes.ts` (lines), `mapPins.ts` (stop and photo pins), `mapTiles.ts` (OpenStreetMap images with the paper look painted in)
+  - `DraftField.tsx` — Text box that keeps typing local and reports on blur
   - `DaySpread.tsx` — Two-column open-notebook daily view
   - `TripOverview.tsx` — Cover page, full-trip atlas, transport ledger, and day postcard grid
   - `StopCard.tsx`, `TransitLegCard.tsx`, `PolaroidCard.tsx`, `PhotoLightbox.tsx`
@@ -63,7 +65,8 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 
 ## Technical Constraints & Pitfalls
 1. **Keep `base: './'` in `vite.config.ts`** — required so assets resolve under `/holiday-sketchbook/` on GitHub Pages and `/` locally.
-2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly with `L.divIcon` to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
+2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
 3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, Google Photos Picker downloads through the no-storage relay in `relay/`, or Gemini API calls using the user's own keys).
 4. **Memory & large files** — Never show originals in lists, maps or print; use the previews from `usePhotoThumbs`, because full-size albums crash the browser. `PrintSketchbookView` is only mounted while printing. Revoke object URLs created for IndexedDB blobs. Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
-5. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.
+5. **Speed on slow computers** — Must stay smooth with 1,500+ photos and no graphics card. Do not add a DOM marker per photo or stop, CSS filters over the map, `backdrop-blur` on the nav, or `overflow-hidden` on the whole page surface. Keep `StopCard`, `TransitLegCard` and `PolaroidCard` memoised with stable props. Save edits right away: a delay loses edits made just before closing.
+6. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.

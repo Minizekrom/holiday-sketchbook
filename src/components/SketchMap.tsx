@@ -9,6 +9,9 @@ import type {
   TimelineStop,
   TransportMode,
 } from '../types/sketchbook';
+import { createPhotoPin, createStopPin, loadPinImage } from './mapPins';
+import { createRouteLine, simplifyRoute } from './mapRoutes';
+import { createPaperTiles } from './mapTiles';
 import { clusterPins } from '../utils/clusterPins';
 import {
   formatDistance,
@@ -58,6 +61,8 @@ export function SketchMap({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const photoLayerRef = useRef<L.LayerGroup | null>(null);
+  const stopPinsRef = useRef<L.CircleMarker[]>([]);
+  const pinImagesRef = useRef(new Map<string, HTMLCanvasElement | null>());
   const onSelectEntryRef = useRef(onSelectEntry);
   const onSelectPhotoRef = useRef(onSelectPhoto);
   onSelectEntryRef.current = onSelectEntry;
@@ -104,13 +109,11 @@ export function SketchMap({
       zoomControl: true,
       scrollWheelZoom: true,
       attributionControl: true,
+      // Draw routes on one canvas: hundreds of separate SVG lines make panning stutter
+      preferCanvas: true,
     });
 
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      maxZoom: 19,
-    }).addTo(map);
+    createPaperTiles().addTo(map);
 
     const group = L.layerGroup().addTo(map);
     mapRef.current = map;
@@ -139,6 +142,7 @@ export function SketchMap({
 
     group.clearLayers();
     entryBoundsRef.current.clear();
+    stopPinsRef.current = [];
 
     const boundsPoints: L.LatLngExpression[] = [];
 
@@ -165,26 +169,27 @@ export function SketchMap({
       const color = route.transitColor || meta.color;
       const pts: LatLng[] =
         route.path.length >= 2 ? route.path : [route.startCoords, route.endCoords];
-      const latlngs: L.LatLngExpression[] = pts.map((p) => [p.lat, p.lng]);
+      const latlngs = simplifyRoute(pts);
 
       const isSelected = selectedEntryId === route.id;
 
       // Subtle paper-halo casing under line for crisp readability
-      L.polyline(latlngs, {
-        color: '#FAF6EE',
-        weight: (isSelected ? meta.weight + 4 : meta.weight + 2.5),
-        opacity: 0.85,
-        interactive: false,
-      }).addTo(group);
-
-      const line = L.polyline(latlngs, {
-        color,
-        weight: isSelected ? meta.weight + 2 : meta.weight,
-        opacity: isSelected ? 1 : 0.88,
-        dashArray: meta.dashArray,
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(group);
+      const line = createRouteLine(
+        latlngs,
+        {
+          color,
+          weight: isSelected ? meta.weight + 2 : meta.weight,
+          opacity: isSelected ? 1 : 0.88,
+          dashArray: meta.dashArray,
+          lineCap: 'round',
+          lineJoin: 'round',
+        },
+        {
+          color: '#FAF6EE',
+          weight: isSelected ? meta.weight + 4 : meta.weight + 2.5,
+          opacity: 0.85,
+        }
+      ).addTo(group);
 
       const tooltipHtml = `
         <div style="font-family: Lora, serif; font-size: 12px; line-height: 1.35;">
@@ -229,31 +234,8 @@ export function SketchMap({
       const isSelected = selectedEntryId === stop.id;
       const pos: L.LatLngExpression = [stop.coords.lat, stop.coords.lng];
 
-      const icon = L.divIcon({
-        className: 'sketch-stop-pin',
-        html: `
-          <div style="
-            width: ${isSelected ? 34 : 28}px;
-            height: ${isSelected ? 34 : 28}px;
-            border-radius: 9999px;
-            background: ${isSelected ? '#C85A32' : '#2B2623'};
-            color: #FAF6EE;
-            border: 2.5px solid #FAF6EE;
-            box-shadow: 0 3px 8px rgba(43,38,35,0.35);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-family: 'Fraunces', serif;
-            font-weight: 700;
-            font-size: ${isSelected ? 14 : 12}px;
-            transform: translate(-50%, -50%);
-            transition: all 0.15s ease;
-          ">${stopNum}</div>
-        `,
-        iconSize: [0, 0],
-      });
-
-      const marker = L.marker(pos, { icon, zIndexOffset: isSelected ? 500 : 200 }).addTo(group);
+      const marker = createStopPin(pos, stopNum, isSelected).addTo(group);
+      stopPinsRef.current.push(marker);
       marker.bindPopup(`
         <div style="min-width: 170px;">
           <div style="font-family: 'Fraunces', serif; font-weight: 600; font-size: 14px; margin-bottom: 2px;">
@@ -297,11 +279,14 @@ export function SketchMap({
     const map = mapRef.current;
     const layer = photoLayerRef.current;
     if (!map || !layer) return;
+    let cancelled = false;
+    let redrawTimer: ReturnType<typeof setTimeout> | undefined;
+    const images = pinImagesRef.current;
+    const byId = new Map(pinnedPhotos.map((p) => [p.photo.id, p]));
 
     const draw = () => {
       layer.clearLayers();
       const view = map.getBounds().pad(0.15);
-      const byId = new Map(pinnedPhotos.map((p) => [p.photo.id, p]));
       const visible = pinnedPhotos.flatMap(({ photo, coords }) => {
         if (!view.contains([coords.lat, coords.lng])) return [];
         const { x, y } = map.project([coords.lat, coords.lng]);
@@ -312,38 +297,27 @@ export function SketchMap({
         const coverId = ids.find((id) => photoUrls[id]);
         if (!coverId) continue;
         const { photo, coords } = byId.get(coverId)!;
-        const border = photo.coordsEstimated
-          ? '1px dashed rgba(43,38,35,0.7)'
-          : '1px solid rgba(43,38,35,0.35)';
-        const badge =
-          ids.length > 1
-            ? `<span style="
-                position: absolute; top: -8px; right: -10px; min-width: 18px; padding: 0 4px;
-                border-radius: 9999px; background: #C85A32; color: #FAF6EE;
-                font: 700 11px/18px 'Fraunces', serif; text-align: center;
-              ">${ids.length}</span>`
-            : '';
-        const icon = L.divIcon({
-          className: 'sketch-photo-pin',
-          html: `
-            <div style="
-              position: relative;
-              width: 30px;
-              height: 34px;
-              background: #FFFDF9;
-              padding: 2px 2px 7px 2px;
-              border: ${border};
-              box-shadow: 0 3px 8px rgba(43,38,35,0.28);
-              transform: translate(-50%, -100%) rotate(${photo.tiltDeg}deg);
-              cursor: pointer;
-            ">
-              <img src="${photoUrls[coverId]}" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
-              ${badge}
-            </div>
-          `,
-          iconSize: [0, 0],
-        });
-        L.marker([coords.lat, coords.lng], { icon, zIndexOffset: 100 })
+        const image = images.get(coverId);
+        if (image === undefined) {
+          images.set(coverId, null);
+          loadPinImage(photoUrls[coverId])
+            .then((sprite) => {
+              images.set(coverId, sprite);
+              if (cancelled) return;
+              // Several pins usually finish together, so redraw once for all of them
+              clearTimeout(redrawTimer);
+              redrawTimer = setTimeout(draw, 60);
+            })
+            .catch(() => {});
+        }
+        if (!image) continue;
+
+        createPhotoPin([coords.lat, coords.lng], {
+          image,
+          tiltDeg: photo.tiltDeg,
+          estimated: Boolean(photo.coordsEstimated),
+          count: ids.length,
+        })
           .on('click', () => {
             const bounds = L.latLngBounds(
               ids.map((id) => {
@@ -352,19 +326,25 @@ export function SketchMap({
               })
             );
             const zoom = Math.min(map.getBoundsZoom(bounds, false, L.point(60, 60)), 18);
-            if (ids.length > 1 && zoom > map.getZoom()) map.flyTo(bounds.getCenter(), zoom, { duration: 0.5 });
-            else onSelectPhotoRef.current?.(coverId);
+            if (ids.length > 1 && zoom > map.getZoom()) {
+              map.flyTo(bounds.getCenter(), zoom, { duration: 0.5 });
+            } else {
+              onSelectPhotoRef.current?.(coverId);
+            }
           })
           .addTo(layer);
       }
+      for (const pin of stopPinsRef.current) pin.bringToFront();
     };
 
     draw();
     map.on('moveend', draw);
     return () => {
+      cancelled = true;
+      clearTimeout(redrawTimer);
       map.off('moveend', draw);
     };
-  }, [pinnedPhotos, photoUrls]);
+  }, [pinnedPhotos, photoUrls, entries, selectedEntryId]);
 
   // Smoothly pan/zoom when selectedEntryId changes
   useEffect(() => {

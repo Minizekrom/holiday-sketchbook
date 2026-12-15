@@ -176,18 +176,52 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTrip, activeView, showImport, showAddPhotos, showSettings]);
 
+  // Saving copies the whole trip, which is slow for a long one, so show the edit first and save
+  // right after. Do not add a longer delay: edits made just before closing the page get lost.
+  const tripsRef = useRef(trips);
+  tripsRef.current = trips;
+  const unsavedIdsRef = useRef(new Set<string>());
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const saveEdits = useCallback(() => {
+    clearTimeout(saveTimerRef.current);
+    const ids = [...unsavedIdsRef.current];
+    unsavedIdsRef.current.clear();
+    for (const trip of tripsRef.current) {
+      if (!ids.includes(trip.id)) continue;
+      saveTrip(trip).catch(() =>
+        notify('Could not save your last change. Your browser storage may be full.', 'error')
+      );
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') saveEdits();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', saveEdits);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', saveEdits);
+    };
+  }, [saveEdits]);
+
   const updateActiveTrip = useCallback(
     (updater: (trip: HolidayTrip) => HolidayTrip) => {
+      const id = activeTrip?.id;
+      if (!id) return;
       setTrips((prev) =>
-        prev.map((t) => {
-          if (t.id !== activeTrip?.id) return t;
-          const updated = { ...updater(t), updatedAt: new Date().toISOString() };
-          void saveTrip(updated);
-          return updated;
-        })
+        prev.map((t) =>
+          t.id === id ? { ...updater(t), updatedAt: new Date().toISOString() } : t
+        )
       );
+      unsavedIdsRef.current.add(id);
+      requestAnimationFrame(() => {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(saveEdits, 0);
+      });
     },
-    [activeTrip?.id]
+    [activeTrip?.id, saveEdits]
   );
 
   const runGeocodeForTrip = useCallback(
@@ -515,7 +549,7 @@ export function App() {
   return (
     <div className="min-h-screen pb-14">
       {/* Top Sketchbook Binding Bar */}
-      <nav className="no-print sticky top-0 z-[500] border-b border-[#2B2623]/15 bg-[#F4EBDC]/95 backdrop-blur-sm">
+      <nav className="no-print sticky top-0 z-[500] border-b border-[#2B2623]/15 bg-[#F4EBDC]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           {/* Brand + Trip Switcher */}
           <div className="flex items-center gap-3">

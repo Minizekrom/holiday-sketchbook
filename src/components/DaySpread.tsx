@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Camera,
   Compass,
@@ -18,6 +18,8 @@ import {
   TRANSPORT_META,
   WEATHER_STICKERS,
 } from '../utils/transportMeta';
+import { useStableCallback } from '../hooks/useStableCallback';
+import { DraftField } from './DraftField';
 import { SketchMap } from './SketchMap';
 import { StopCard } from './StopCard';
 import { TransitLegCard } from './TransitLegCard';
@@ -59,19 +61,21 @@ export function DaySpread({
 }: DaySpreadProps) {
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
-  const [titleDraft, setTitleDraft] = useState(day.title);
-  const [summaryDraft, setSummaryDraft] = useState(day.summary);
   const [aiBusy, setAiBusy] = useState(false);
 
-  // Keep local drafts synced when switching days
-  const [trackedDayKey, setTrackedDayKey] = useState(`${day.date}|${day.title}|${day.summary}`);
-  const currentDayKey = `${day.date}|${day.title}|${day.summary}`;
-  if (currentDayKey !== trackedDayKey) {
-    setTrackedDayKey(currentDayKey);
-    setTitleDraft(day.title);
-    setSummaryDraft(day.summary);
+  const [trackedDate, setTrackedDate] = useState(day.date);
+  if (day.date !== trackedDate) {
+    setTrackedDate(day.date);
     setSelectedEntryId(null);
   }
+
+  // Stable callbacks let unchanged cards skip redrawing
+  const toggleEntry = useCallback(
+    (id: string) => setSelectedEntryId((prev) => (prev === id ? null : id)),
+    []
+  );
+  const updateStop = useStableCallback(onUpdateStop);
+  const updateRoute = useStableCallback(onUpdateRoute);
 
   const dayStops = useMemo(
     () =>
@@ -107,9 +111,9 @@ export function DaySpread({
   let runningStopNumber = 0;
 
   return (
-    <div className="paper-surface mx-auto max-w-7xl rounded-2xl border border-[#2B2623]/20 shadow-xl overflow-hidden">
+    <div className="paper-surface mx-auto max-w-7xl rounded-2xl border border-[#2B2623]/20 shadow-xl">
       {/* Day Banner Header */}
-      <header className="border-b border-[#2B2623]/15 bg-[#F5EDE0]/90 px-5 py-4 sm:px-8">
+      <header className="rounded-t-2xl border-b border-[#2B2623]/15 bg-[#F5EDE0]/90 px-5 py-4 sm:px-8">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-4">
             <div className="transit-stamp flex shrink-0 flex-col items-center justify-center rounded-lg bg-[#FAF6EE] px-3 py-1.5 text-[#C85A32] -rotate-2">
@@ -138,15 +142,14 @@ export function DaySpread({
                 )}
               </div>
 
-              <input
-                type="text"
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => {
-                  const trimmed = titleDraft.trim();
-                  if (trimmed && trimmed !== day.title) onUpdateDay({ title: trimmed });
+              <DraftField
+                key={`${day.date}|${day.title}`}
+                value={day.title}
+                onCommit={(title) => {
+                  const trimmed = title.trim();
+                  if (trimmed) onUpdateDay({ title: trimmed });
                 }}
-                aria-label="Day title"
+                ariaLabel="Day title"
                 className="font-display mt-0.5 w-full bg-transparent text-2xl font-bold text-[#2B2623] focus:border-b focus:border-[#C85A32] focus:outline-none sm:text-3xl"
               />
             </div>
@@ -215,7 +218,7 @@ export function DaySpread({
       <div className="grid grid-cols-1 lg:grid-cols-12">
         {/* LEFT PAGE: Map, Transport Stamp Ledger & Field Journal */}
         <section className="space-y-5 p-5 sm:p-7 lg:col-span-5 lg:border-r lg:border-[#2B2623]/12">
-          <div className="lg:sticky lg:top-20 space-y-5">
+          <div className="space-y-5">
             <SketchMap
               entries={day.entries}
               photos={photos}
@@ -223,10 +226,8 @@ export function DaySpread({
               unmatchedPhotoIds={day.unmatchedPhotoIds}
               rawPathPoints={day.rawPathPoints}
               selectedEntryId={selectedEntryId}
-              onSelectEntry={(id) =>
-                setSelectedEntryId((prev) => (prev === id ? null : id))
-              }
-              onSelectPhoto={(pid) => setLightboxPhotoId(pid)}
+              onSelectEntry={toggleEntry}
+              onSelectPhoto={setLightboxPhotoId}
               distanceUnit={distanceUnit}
             />
 
@@ -278,13 +279,12 @@ export function DaySpread({
                   Day {day.dayNumber} reflections
                 </span>
               </div>
-              <textarea
+              <DraftField
+                key={`${day.date}|${day.summary}`}
+                multiline
                 rows={4}
-                value={summaryDraft}
-                onChange={(e) => setSummaryDraft(e.target.value)}
-                onBlur={() => {
-                  if (summaryDraft !== day.summary) onUpdateDay({ summary: summaryDraft });
-                }}
+                value={day.summary}
+                onCommit={(summary) => onUpdateDay({ summary })}
                 placeholder="Write the story of your day..."
                 className="notebook-ruled w-full resize-y rounded-lg border border-[#2B2623]/12 px-3 py-1.5 text-sm text-[#2B2623] focus:border-[#C85A32]/50 focus:outline-none"
               />
@@ -322,13 +322,9 @@ export function DaySpread({
                       photos={photos}
                       photoUrls={photoUrls}
                       isSelected={selectedEntryId === entry.stop.id}
-                      onSelect={() =>
-                        setSelectedEntryId((prev) =>
-                          prev === entry.stop.id ? null : entry.stop.id
-                        )
-                      }
-                      onSelectPhoto={(pid) => setLightboxPhotoId(pid)}
-                      onUpdateStop={onUpdateStop}
+                      onSelect={toggleEntry}
+                      onSelectPhoto={setLightboxPhotoId}
+                      onUpdateStop={updateStop}
                     />
                   );
                 }
@@ -339,12 +335,8 @@ export function DaySpread({
                     route={entry.route}
                     distanceUnit={distanceUnit}
                     isSelected={selectedEntryId === entry.route.id}
-                    onSelect={() =>
-                      setSelectedEntryId((prev) =>
-                        prev === entry.route.id ? null : entry.route.id
-                      )
-                    }
-                    onUpdateRoute={onUpdateRoute}
+                    onSelect={toggleEntry}
+                    onUpdateRoute={updateRoute}
                   />
                 );
               })}
@@ -368,12 +360,9 @@ export function DaySpread({
                   const p = photos[pid];
                   if (!p) return null;
                   return (
-                    <PolaroidCard
-                      key={pid}
-                      photo={p}
-                      url={photoUrls[pid]}
-                      onClick={() => setLightboxPhotoId(pid)}
-                    />
+                    <div key={pid} className="polaroid-cell">
+                      <PolaroidCard photo={p} url={photoUrls[pid]} onSelect={setLightboxPhotoId} />
+                    </div>
                   );
                 })}
               </div>

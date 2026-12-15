@@ -56,7 +56,11 @@ export async function loadTrips(): Promise<HolidayTrip[]> {
 
 export async function saveTrip(trip: HolidayTrip): Promise<void> {
   const db = await getDb();
-  await db.put('trips', { ...trip, updatedAt: new Date().toISOString() });
+  const tx = db.transaction('trips', 'readwrite');
+  const saved = tx.store.put({ ...trip, updatedAt: new Date().toISOString() });
+  // Committing now lets the save finish even if the page is being closed
+  tx.commit();
+  await Promise.all([saved, tx.done]);
 }
 
 export async function deleteTrip(tripId: string, photoIds: string[]): Promise<void> {

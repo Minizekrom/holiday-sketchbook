@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -18,11 +18,11 @@ interface TransitLegCardProps {
   route: TimelineRoute;
   distanceUnit: 'km' | 'mi';
   isSelected: boolean;
-  onSelect: () => void;
+  onSelect: (routeId: string) => void;
   onUpdateRoute: (routeId: string, patch: Partial<TimelineRoute>) => void;
 }
 
-export function TransitLegCard({
+export const TransitLegCard = memo(function TransitLegCard({
   route,
   distanceUnit,
   isSelected,
@@ -47,7 +47,7 @@ export function TransitLegCard({
 
   return (
     <div
-      onClick={onSelect}
+      onClick={() => onSelect(route.id)}
       className={`group relative ml-4 my-2.5 cursor-pointer rounded-xl border transition-all print-avoid-break ${
         isSelected
           ? 'border-[#C85A32] bg-[#FFFBF4] shadow-md ring-2 ring-[#C85A32]/20'
@@ -196,4 +196,4 @@ export function TransitLegCard({
       </div>
     </div>
   );
-}
+});

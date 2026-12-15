@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import type { SketchPhoto } from '../types/sketchbook';
 import { formatClockTime } from '../utils/transportMeta';
@@ -6,11 +6,16 @@ import { formatClockTime } from '../utils/transportMeta';
 interface PolaroidCardProps {
   photo: SketchPhoto;
   url?: string;
-  onClick: () => void;
+  onSelect: (photoId: string) => void;
   size?: 'sm' | 'md';
 }
 
-export function PolaroidCard({ photo, url, onClick, size = 'md' }: PolaroidCardProps) {
+export const PolaroidCard = memo(function PolaroidCard({
+  photo,
+  url,
+  onSelect,
+  size = 'md',
+}: PolaroidCardProps) {
   const [imgError, setImgError] = useState(false);
   const widthClass = size === 'sm' ? 'w-36 sm:w-40' : 'w-44 sm:w-52';
   const imgHeightClass = size === 'sm' ? 'h-28 sm:h-32' : 'h-36 sm:h-40';
@@ -18,7 +23,7 @@ export function PolaroidCard({ photo, url, onClick, size = 'md' }: PolaroidCardP
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => onSelect(photo.id)}
       style={{ transform: `rotate(${photo.tiltDeg}deg)` }}
       className={`polaroid-card tape-strip group relative shrink-0 text-left cursor-pointer print-avoid-break ${widthClass}`}
     >
@@ -28,6 +33,7 @@ export function PolaroidCard({ photo, url, onClick, size = 'md' }: PolaroidCardP
             src={url}
             alt={photo.caption || photo.fileName}
             loading="lazy"
+            decoding="async"
             onError={() => setImgError(true)}
             className="h-full w-full object-cover"
           />
@@ -53,4 +59,4 @@ export function PolaroidCard({ photo, url, onClick, size = 'md' }: PolaroidCardP
       </p>
     </button>
   );
-}
+});

@@ -173,10 +173,13 @@ export function formatDuration(minutes: number): string {
   return mins === 0 ? `${hrs} hr` : `${hrs}h ${mins}m`;
 }
 
+// Creating a formatter is slow, so share one between all the cards
+const clockFormat = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+
 export function formatClockTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return clockFormat.format(d);
 }
 
 export function formatTimeRange(startIso: string, endIso: string): string {

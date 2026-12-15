@@ -97,9 +97,9 @@ export function TripOverview({
   }, [trip.days, filterDayIdx]);
 
   return (
-    <div className="paper-surface mx-auto max-w-7xl rounded-2xl border border-[#2B2623]/20 shadow-xl overflow-hidden">
+    <div className="paper-surface mx-auto max-w-7xl rounded-2xl border border-[#2B2623]/20 shadow-xl">
       {/* Sketchbook Cover Header */}
-      <section className="border-b border-[#2B2623]/15 bg-[#F4EBDC] px-6 py-7 sm:px-10">
+      <section className="rounded-t-2xl border-b border-[#2B2623]/15 bg-[#F4EBDC] px-6 py-7 sm:px-10">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
             <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1 text-xs font-medium text-[#6E655D]">

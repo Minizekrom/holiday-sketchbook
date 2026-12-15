@@ -103,6 +103,21 @@
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
+/* Photo cards far off screen are skipped until scrolled near. The padding leaves room for the
+   tape, tilt and shadow, which would otherwise be cut off. */
+.polaroid-cell {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 208px auto 238px;
+  padding: 24px;
+  margin: -24px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.polaroid-cell > * {
+  pointer-events: auto;
+}
+
 .polaroid-card:hover {
   transform: rotate(0deg) translateY(-3px) scale(1.02) !important;
   box-shadow:
@@ -127,11 +142,6 @@
     rgba(43, 38, 35, 0.015) 55%,
     rgba(43, 38, 35, 0.06) 100%
   );
-}
-
-/* Vintage illustrated paper-atlas map tile styling */
-.sketch-map .leaflet-tile-pane {
-  filter: sepia(0.26) saturate(0.8) contrast(0.95) brightness(1.03);
 }
 
 .sketch-map .leaflet-control-attribution {

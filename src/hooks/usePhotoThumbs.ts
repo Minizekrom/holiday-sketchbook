@@ -3,7 +3,7 @@ import type { SketchPhoto } from '../types/sketchbook';
 import { getPhotoBlob, getPhotoThumbs, savePhotoThumb } from '../services/storage';
 import { requestThumbnail } from '../services/thumbnailQueue';
 
-const PUBLISH_EVERY = 12;
+const PUBLISH_EVERY_MS = 1500;
 
 /**
  * Small preview URLs for every photo in the trip. Missing previews are made one at a time in
@@ -45,10 +45,13 @@ export function usePhotoThumbs(photos: Record<string, SketchPhoto>): {
       publish();
 
       const toMake = missing.filter((id) => !stored.has(id));
+      let lastPublish = performance.now();
+      setRemaining(toMake.length);
       for (let i = 0; i < toMake.length; i++) {
-        if (i % PUBLISH_EVERY === 0) {
+        if (performance.now() - lastPublish > PUBLISH_EVERY_MS) {
+          lastPublish = performance.now();
           setRemaining(toMake.length - i);
-          if (i > 0) publish();
+          publish();
         }
         const id = toMake[i];
         try {

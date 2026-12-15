@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Clock, MapPin, Pencil } from 'lucide-react';
 import type { SketchPhoto, TimelineStop } from '../types/sketchbook';
 import { formatDuration, formatTimeRange } from '../utils/transportMeta';
@@ -10,12 +10,12 @@ interface StopCardProps {
   photos: Record<string, SketchPhoto>;
   photoUrls: Record<string, string>;
   isSelected: boolean;
-  onSelect: () => void;
+  onSelect: (stopId: string) => void;
   onSelectPhoto: (photoId: string) => void;
   onUpdateStop: (stopId: string, patch: Partial<TimelineStop>) => void;
 }
 
-export function StopCard({
+export const StopCard = memo(function StopCard({
   stop,
   stopNumber,
   photos,
@@ -51,6 +51,11 @@ export function StopCard({
 
   return (
     <article
+      // Stops far off screen are skipped until scrolled near; this is their estimated height
+      style={{
+        contentVisibility: 'auto',
+        containIntrinsicSize: `auto ${150 + Math.ceil(stopPhotos.length / 3) * 225}px`,
+      }}
       className={`ink-box relative p-4 transition-all print-avoid-break ${
         isSelected ? 'ring-2 ring-[#C85A32]/50 border-[#C85A32]' : ''
       }`}
@@ -59,7 +64,7 @@ export function StopCard({
       <div className="flex items-start gap-3">
         <button
           type="button"
-          onClick={onSelect}
+          onClick={() => onSelect(stop.id)}
           title="Locate stop on map"
           className={`font-display mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-[#FAF6EE] text-sm font-bold text-[#FAF6EE] shadow-sm transition cursor-pointer ${
             isSelected
@@ -150,11 +155,11 @@ export function StopCard({
               photo={photo}
               url={photoUrls[photo.id]}
               size="sm"
-              onClick={() => onSelectPhoto(photo.id)}
+              onSelect={onSelectPhoto}
             />
           ))}
         </div>
       )}
     </article>
   );
-}
+});
