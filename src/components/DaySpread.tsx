@@ -4,6 +4,7 @@ import {
   Compass,
   MapPin,
   Sparkles,
+  TrainFront,
 } from 'lucide-react';
 import type {
   SketchbookDay,
@@ -33,6 +34,12 @@ interface DaySpreadProps {
   distanceUnit: 'km' | 'mi';
   hasGeminiKey: boolean;
   geocodingActive: boolean;
+  /** Stop naming or line matching is running; both rewrite the trip */
+  lookupBusy: boolean;
+  /** Bus, train and tram rides in the trip not yet matched to a real line */
+  pendingLineCount: number;
+  onMatchLines: () => void;
+  onFindLine: (routeId: string) => void;
   onUpdateDay: (patch: Partial<SketchbookDay>) => void;
   onUpdateStop: (stopId: string, patch: Partial<TimelineStop>) => void;
   onUpdateRoute: (routeId: string, patch: Partial<TimelineRoute>) => void;
@@ -50,6 +57,10 @@ export function DaySpread({
   distanceUnit,
   hasGeminiKey,
   geocodingActive,
+  lookupBusy,
+  pendingLineCount,
+  onMatchLines,
+  onFindLine,
   onUpdateDay,
   onUpdateStop,
   onUpdateRoute,
@@ -76,6 +87,7 @@ export function DaySpread({
   );
   const updateStop = useStableCallback(onUpdateStop);
   const updateRoute = useStableCallback(onUpdateRoute);
+  const findLine = useStableCallback(onFindLine);
 
   const dayStops = useMemo(
     () =>
@@ -185,13 +197,28 @@ export function DaySpread({
             {unnamedCount > 0 && (
               <button
                 type="button"
-                disabled={geocodingActive}
+                disabled={lookupBusy}
                 onClick={onGeocodeUnnamed}
                 className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-50 cursor-pointer"
               >
                 <MapPin className="h-3.5 w-3.5 text-[#2D6A4F]" />
                 <span>
                   {geocodingActive ? 'Naming places...' : `Auto-name ${unnamedCount} stops`}
+                </span>
+              </button>
+            )}
+
+            {pendingLineCount > 0 && (
+              <button
+                type="button"
+                disabled={lookupBusy}
+                onClick={onMatchLines}
+                title="Look up which real bus, train or tram line each ride was, on OpenStreetMap"
+                className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-50 cursor-pointer"
+              >
+                <TrainFront className="h-3.5 w-3.5 text-[#2563A6]" />
+                <span>
+                  Find lines for {pendingLineCount} {pendingLineCount === 1 ? 'ride' : 'rides'}
                 </span>
               </button>
             )}
@@ -337,6 +364,8 @@ export function DaySpread({
                     isSelected={selectedEntryId === entry.route.id}
                     onSelect={toggleEntry}
                     onUpdateRoute={updateRoute}
+                    lookupBusy={lookupBusy}
+                    onFindLine={findLine}
                   />
                 );
               })}

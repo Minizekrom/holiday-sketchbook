@@ -4,9 +4,12 @@ import {
   ChevronUp,
   Edit3,
   Navigation,
+  Search,
   TrainFront,
+  Undo2,
 } from 'lucide-react';
 import type { TimelineRoute } from '../types/sketchbook';
+import { applyLineCandidate, restoreOriginalLine } from '../services/transitMatcher';
 import {
   formatDistance,
   formatDuration,
@@ -20,6 +23,9 @@ interface TransitLegCardProps {
   isSelected: boolean;
   onSelect: (routeId: string) => void;
   onUpdateRoute: (routeId: string, patch: Partial<TimelineRoute>) => void;
+  /** Stop naming or line matching is running */
+  lookupBusy: boolean;
+  onFindLine: (routeId: string) => void;
 }
 
 export const TransitLegCard = memo(function TransitLegCard({
@@ -28,6 +34,8 @@ export const TransitLegCard = memo(function TransitLegCard({
   isSelected,
   onSelect,
   onUpdateRoute,
+  lookupBusy,
+  onFindLine,
 }: TransitLegCardProps) {
   const meta = TRANSPORT_META[route.mode];
   const color = route.transitColor || meta.color;
@@ -36,6 +44,18 @@ export const TransitLegCard = memo(function TransitLegCard({
   const [stopsExpanded, setStopsExpanded] = useState(
     Boolean(route.transitStops && route.transitStops.length > 0 && route.transitStops.length <= 5)
   );
+
+  const match = route.lineMatch;
+  const choosing = match?.status === 'choose' && match.candidates.length > 0;
+  const onRealTrack = match?.status === 'matched' && Boolean(match.original);
+  const canFindLine = meta.isPublicTransit && (!match || match.status === 'none');
+
+  const chooseLine = (osmId: number) => {
+    if (match) onUpdateRoute(route.id, applyLineCandidate(route, match, osmId));
+  };
+  const backToGpsLine = () => {
+    onUpdateRoute(route.id, { ...restoreOriginalLine(route), lineMatch: { status: 'none', candidates: [] } });
+  };
 
   const commitLine = () => {
     setEditingLine(false);
@@ -118,6 +138,26 @@ export const TransitLegCard = memo(function TransitLegCard({
                 <span>Add line / bus #</span>
               </button>
             ) : null}
+
+            {canFindLine && (
+              <button
+                type="button"
+                disabled={lookupBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onFindLine(route.id);
+                }}
+                title={
+                  match?.status === 'none'
+                    ? 'No line fitted last time. Look again on OpenStreetMap'
+                    : 'Look up the real line on OpenStreetMap'
+                }
+                className="no-print inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#6E655D] opacity-75 hover:bg-[#2B2623]/8 hover:opacity-100 disabled:opacity-40 cursor-pointer"
+              >
+                <Search className="h-3 w-3" />
+                <span>Find line</span>
+              </button>
+            )}
           </div>
 
           {/* Distance, duration & clock */}
@@ -134,6 +174,60 @@ export const TransitLegCard = memo(function TransitLegCard({
             <Navigation className="no-print h-3 w-3 opacity-0 transition group-hover:opacity-70" />
           </div>
         </div>
+
+        {/* Real lines from OpenStreetMap: pick one, switch, or go back to the GPS line */}
+        {(choosing || onRealTrack) && match && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="no-print mt-2 flex flex-wrap items-center gap-1.5 border-t border-dashed border-[#2B2623]/14 pt-2 text-[11px] text-[#6E655D]"
+          >
+            <span className="font-hand text-sm text-[#2B2623]">
+              {choosing ? 'Which line was it?' : match.candidates.length > 1 ? 'Line:' : 'On the real track'}
+            </span>
+            {(choosing || match.candidates.length > 1) &&
+              match.candidates.map((c) => {
+                const picked = match.chosenOsmId === c.osmId;
+                return (
+                  <button
+                    key={c.osmId}
+                    type="button"
+                    onClick={() => chooseLine(c.osmId)}
+                    title={c.operator ? `${c.line}, ${c.operator}` : c.line}
+                    className={`font-mono-ticket inline-flex items-center gap-1 rounded-full border px-2 py-0.5 cursor-pointer ${
+                      picked
+                        ? 'border-[#2B2623]/50 bg-[#2B2623]/8 font-semibold text-[#2B2623]'
+                        : 'border-[#2B2623]/20 bg-[#FFFDF9] hover:border-[#2B2623]/45'
+                    }`}
+                  >
+                    <span
+                      className="inline-block h-2 w-2 rounded-full"
+                      style={{ backgroundColor: c.color || meta.color }}
+                    />
+                    {c.line}
+                  </button>
+                );
+              })}
+            {choosing ? (
+              <button
+                type="button"
+                onClick={() => onUpdateRoute(route.id, { lineMatch: { status: 'none', candidates: [] } })}
+                className="rounded px-1.5 py-0.5 underline-offset-2 hover:underline cursor-pointer"
+              >
+                None of these
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={backToGpsLine}
+                title="Go back to the line your phone recorded"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 underline-offset-2 hover:underline cursor-pointer"
+              >
+                <Undo2 className="h-3 w-3" />
+                Use my GPS line
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Station-by-station public transit stops */}
         {route.transitStops && route.transitStops.length > 0 && (

@@ -229,6 +229,22 @@ export function SettingsModal({
                 when creating a new sketchbook.
               </span>
             </label>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-[#2B2623]/15 bg-[#FAF6EE] px-4 py-3 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.autoMatchTransitLines}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, autoMatchTransitLines: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#C85A32]"
+              />
+              <span>
+                <strong>Find the real bus, train and tram lines</strong> for each ride using
+                OpenStreetMap when creating a new sketchbook, and redraw rides on the real track.
+                Only where each ride starts and ends is sent.
+              </span>
+            </label>
           </section>
 
           {/* Optional Gemini AI */}

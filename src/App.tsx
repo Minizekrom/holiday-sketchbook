@@ -33,6 +33,8 @@ import {
 } from './services/storage';
 import { createDemoTrip } from './data/demoTrip';
 import { geocodeUnnamedStopsInTrip } from './services/geocoder';
+import { legsNeedingLookup, lookUpLines, type LegRef } from './services/transitLines';
+import { recordLineMatch } from './services/transitMatcher';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
 import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
 import { usePhotoThumbs } from './hooks/usePhotoThumbs';
@@ -45,6 +47,33 @@ import { SettingsModal } from './components/SettingsModal';
 import { PrintSketchbookView } from './components/PrintSketchbookView';
 
 const NO_PHOTOS: Record<string, SketchPhoto> = {};
+
+function findRoute(trip: HolidayTrip | undefined, routeId: string): TimelineRoute | undefined {
+  for (const day of trip?.days ?? []) {
+    for (const e of day.entries) if (e.kind === 'route' && e.route.id === routeId) return e.route;
+  }
+  return undefined;
+}
+
+function mapRoute(
+  trip: HolidayTrip,
+  routeId: string,
+  fn: (route: TimelineRoute) => TimelineRoute
+): HolidayTrip {
+  return {
+    ...trip,
+    days: trip.days.map((d) =>
+      d.entries.some((e) => e.kind === 'route' && e.route.id === routeId)
+        ? {
+            ...d,
+            entries: d.entries.map((e) =>
+              e.kind === 'route' && e.route.id === routeId ? { kind: 'route', route: fn(e.route) } : e
+            ),
+          }
+        : d
+    ),
+  };
+}
 
 export function App() {
   const [trips, setTrips] = useState<HolidayTrip[]>([]);
@@ -65,6 +94,10 @@ export function App() {
     currentName?: string;
   }>({ active: false, done: 0, total: 0 });
   const geocodeAbortRef = useRef<AbortController | null>(null);
+  const [lineStatus, setLineStatus] = useState({ active: false, done: 0, total: 0 });
+  const lineAbortRef = useRef<AbortController | null>(null);
+  // Both rewrite the trip, so only one runs at a time
+  const lookupBusy = geocodeStatus.active || lineStatus.active;
 
   const notify = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -119,6 +152,11 @@ export function App() {
   const activeTrip = useMemo(
     () => trips.find((t) => t.id === activeTripId) ?? trips[0] ?? null,
     [trips, activeTripId]
+  );
+
+  const pendingLineCount = useMemo(
+    () => (activeTrip ? legsNeedingLookup(activeTrip).length : 0),
+    [activeTrip]
   );
 
   const { thumbUrls: photoUrls, remaining: previewsLeft } = usePhotoThumbs(
@@ -208,10 +246,8 @@ export function App() {
     };
   }, [saveEdits]);
 
-  const updateActiveTrip = useCallback(
-    (updater: (trip: HolidayTrip) => HolidayTrip) => {
-      const id = activeTrip?.id;
-      if (!id) return;
+  const updateTripById = useCallback(
+    (id: string, updater: (trip: HolidayTrip) => HolidayTrip) => {
       setTrips((prev) =>
         prev.map((t) =>
           t.id === id ? { ...updater(t), updatedAt: new Date().toISOString() } : t
@@ -223,11 +259,67 @@ export function App() {
         saveTimerRef.current = setTimeout(saveEdits, 0);
       });
     },
-    [activeTrip?.id, saveEdits]
+    [saveEdits]
+  );
+
+  const updateActiveTrip = useCallback(
+    (updater: (trip: HolidayTrip) => HolidayTrip) => {
+      const id = activeTrip?.id;
+      if (id) updateTripById(id, updater);
+    },
+    [activeTrip?.id, updateTripById]
+  );
+
+  /** Matches bus, train and tram rides to real lines on OpenStreetMap; all unchecked ones, or the ones named. */
+  const runLineLookup = useCallback(
+    async (tripId: string, routeIds?: string[], justMade?: HolidayTrip) => {
+      // A trip made a moment ago may not be in tripsRef until the next render
+      const current = () => tripsRef.current.find((t) => t.id === tripId) ?? justMade;
+      const trip = current();
+      if (!trip || lineAbortRef.current) return;
+      const legs: LegRef[] = routeIds
+        ? routeIds.map((routeId) => ({ dayIndex: -1, routeId }))
+        : legsNeedingLookup(trip);
+      if (legs.length === 0) return;
+
+      const controller = new AbortController();
+      lineAbortRef.current = controller;
+      setLineStatus({ active: true, done: 0, total: legs.length });
+      let found = 0;
+      try {
+        const { failed } = await lookUpLines(
+          legs,
+          (leg) => findRoute(current(), leg.routeId),
+          (leg, match) => {
+            if (match.status !== 'none') found++;
+            updateTripById(tripId, (t) => mapRoute(t, leg.routeId, (r) => recordLineMatch(r, match)));
+          },
+          (done, total) => setLineStatus({ active: true, done, total }),
+          controller.signal,
+          Boolean(routeIds)
+        );
+        if (controller.signal.aborted) return;
+        if (failed > 0) {
+          notify(
+            `OpenStreetMap is busy: ${failed} ${failed === 1 ? 'ride was' : 'rides were'} not checked. Try again later.`,
+            'error'
+          );
+        } else if (routeIds) {
+          notify(found > 0 ? 'Found the line for this ride.' : 'No line on OpenStreetMap fits this ride.');
+        } else {
+          notify(`Matched ${found} of ${legs.length} rides to real lines.`);
+        }
+      } finally {
+        setLineStatus({ active: false, done: 0, total: 0 });
+        lineAbortRef.current = null;
+      }
+    },
+    [notify, updateTripById]
   );
 
   const runGeocodeForTrip = useCallback(
     async (tripToGeocode: HolidayTrip) => {
+      if (lineAbortRef.current) return;
       geocodeAbortRef.current?.abort();
       const controller = new AbortController();
       geocodeAbortRef.current = controller;
@@ -271,14 +363,14 @@ export function App() {
       setShowImport(false);
       notify(`Created "${newTrip.title}" (${newTrip.days.length} days)!`);
 
-      if (shouldAutoGeocode) {
-        const hasUnnamed = newTrip.days.some((d) =>
-          d.entries.some((e) => e.kind === 'stop' && e.stop.isUnnamed)
-        );
-        if (hasUnnamed) {
-          void runGeocodeForTrip(newTrip);
-        }
-      }
+      const hasUnnamed = newTrip.days.some((d) =>
+        d.entries.some((e) => e.kind === 'stop' && e.stop.isUnnamed)
+      );
+      const matchLines = settings.autoMatchTransitLines;
+      void (async () => {
+        if (shouldAutoGeocode && hasUnnamed) await runGeocodeForTrip(newTrip);
+        if (matchLines) await runLineLookup(newTrip.id, undefined, newTrip);
+      })();
     } catch {
       notify('Failed to save sketchbook to local storage.', 'error');
     }
@@ -724,6 +816,27 @@ export function App() {
         </div>
       )}
 
+      {lineStatus.active && (
+        <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center justify-between rounded-xl border border-[#2563A6]/30 bg-[#E8F0F8] px-4 py-2 text-xs text-[#1B4A7A]">
+            <div className="flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>
+                Matching rides to real bus and train lines on OpenStreetMap ({lineStatus.done} /{' '}
+                {lineStatus.total})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => lineAbortRef.current?.abort()}
+              className="rounded px-2 py-0.5 font-medium underline hover:bg-[#2563A6]/10 cursor-pointer"
+            >
+              Stop
+            </button>
+          </div>
+        </div>
+      )}
+
       {previewsLeft > 0 && (
         <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
           <div className="flex items-center gap-2 rounded-xl border border-[#2D6A4F]/30 bg-[#E6F2EC] px-4 py-2 text-xs text-[#1F4B38]">
@@ -754,6 +867,10 @@ export function App() {
               distanceUnit={settings.distanceUnit}
               hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
               geocodingActive={geocodeStatus.active}
+              lookupBusy={lookupBusy}
+              pendingLineCount={pendingLineCount}
+              onMatchLines={() => void runLineLookup(activeTrip.id)}
+              onFindLine={(routeId) => void runLineLookup(activeTrip.id, [routeId])}
               onUpdateDay={(patch) => handleUpdateDay(activeView as number, patch)}
               onUpdateStop={(stopId, patch) =>
                 handleUpdateStop(activeView as number, stopId, patch)

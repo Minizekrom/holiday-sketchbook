@@ -63,6 +63,29 @@ export interface TimelineRoute {
   fromPlaceName?: string;
   toPlaceName?: string;
   note?: string;
+  /** Result of looking this leg up against OpenStreetMap's public transport lines */
+  lineMatch?: TransitLineMatch;
+}
+
+/** A real public transport line this leg may have been on, cut to the part that was ridden. */
+export interface TransitLineCandidate {
+  osmId: number;
+  line: string;
+  color?: string;
+  operator?: string;
+  path: LatLng[];
+  stops: TransitStop[];
+  /** Average metres between the GPS trail and the line's track; lower is better */
+  offTrackMeters: number;
+}
+
+export interface TransitLineMatch {
+  /** matched: one line picked. choose: several lines fit, waiting on the user. none: nothing fits */
+  status: 'matched' | 'choose' | 'none';
+  candidates: TransitLineCandidate[];
+  chosenOsmId?: number;
+  /** The leg as it was before a line was applied, so it can be put back */
+  original?: Pick<TimelineRoute, 'path' | 'transitLine' | 'transitColor' | 'transitStops'>;
 }
 
 export interface SketchPhoto {
@@ -136,6 +159,7 @@ export interface AppSettings {
   googleClientId: string;
   distanceUnit: 'km' | 'mi';
   autoReverseGeocode: boolean;
+  autoMatchTransitLines: boolean;
 }
 
 export interface ParsedTimelineData {
@@ -154,4 +178,5 @@ export const DEFAULT_SETTINGS: AppSettings = {
   googleClientId: '',
   distanceUnit: 'km',
   autoReverseGeocode: true,
+  autoMatchTransitLines: true,
 };
