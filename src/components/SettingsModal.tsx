@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import {
   Archive,
-  Cloud,
   Download,
   Loader2,
   RotateCcw,
   Save,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -92,24 +90,25 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[950] flex items-center justify-center bg-[#2B2623]/65 p-4 backdrop-blur-xs"
+      className="modal-back z-[950]"
       onClick={() => {
         if (!backupBusy) onClose();
       }}
     >
       <div
-        className="paper-surface flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border-2 border-[#2B2623]/25 shadow-2xl"
+        className="modal max-w-xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#2B2623]/15 bg-[#F4EBDC] px-6 py-4">
-          <h2 className="font-display text-2xl font-bold text-[#2B2623]">
-            Sketchbook Settings
+        <div className="flex items-center justify-between border-b border-line px-6 pt-4 pb-3">
+          <h2 className="text-2xl">
+            Settings
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#6E655D] hover:bg-[#2B2623]/10 cursor-pointer"
+            aria-label="Close"
+            className="rounded p-1.5 text-muted hover:bg-line"
           >
             <X className="h-5 w-5" />
           </button>
@@ -118,10 +117,10 @@ export function SettingsModal({
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
           {/* Backup & Demo */}
           <section className="space-y-3">
-            <h3 className="font-display text-base font-semibold text-[#2B2623]">
-              Backups &amp; Sample Trip
+            <h3 className="text-lg font-bold">
+              Backups
             </h3>
-            <p className="text-xs leading-relaxed text-[#6E655D]">
+            <p className="text-[15px] leading-normal text-muted">
               Your trips are stored only in this browser. A full backup is one file with the trip,
               your notes and every photo, which you can open here or on another computer.
             </p>
@@ -131,30 +130,30 @@ export function SettingsModal({
                   type="button"
                   disabled={backupBusy}
                   onClick={() => void handleSaveFullBackup()}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#C85A32] px-3 py-2 text-xs font-semibold text-[#FAF6EE] hover:bg-[#B24C27] disabled:opacity-45 cursor-pointer"
+                  className="btn btn-primary"
                 >
                   <Archive className="h-3.5 w-3.5" />
-                  Save Full Backup
+                  Save full backup
                 </button>
               )}
               {activeTrip && (
                 <button
                   type="button"
                   onClick={() => downloadTripBackup(activeTrip)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+                  className="btn"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Export Without Photos (JSON)
+                  Export without photos
                 </button>
               )}
 
               <label
-                className={`flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer ${
+                className={`btn ${
                   backupBusy ? 'pointer-events-none opacity-45' : ''
                 }`}
               >
                 <Upload className="h-3.5 w-3.5" />
-                Open a Backup
+                Open a backup
                 <input
                   type="file"
                   accept=".zip,.json,application/zip,application/json"
@@ -173,56 +172,56 @@ export function SettingsModal({
                   onRestoreDemo();
                   onClose();
                 }}
-                className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+                className="btn"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Restore Kansai Sample Trip
+                Restore the sample trip
               </button>
             </div>
             {backupStatus && (
-              <p className="flex items-center gap-2 text-xs font-medium text-[#2D6A4F]">
+              <p className="flex items-center gap-2 text-[15px] font-medium text-act">
                 {backupBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {backupStatus}
               </p>
             )}
             {backupError && (
-              <p className="rounded bg-red-50 p-2 text-xs text-red-700">{backupError}</p>
+              <p className="rounded bg-red-50 p-2 text-[15px] text-red-700">{backupError}</p>
             )}
           </section>
 
           {/* Units & Geocoding */}
           <section className="space-y-3">
-            <h3 className="font-display text-base font-semibold text-[#2B2623]">
+            <h3 className="text-lg font-bold">
               Preferences
             </h3>
-            <div className="flex items-center justify-between rounded-xl border border-[#2B2623]/15 bg-[#FAF6EE] px-4 py-3">
-              <span className="text-xs font-medium text-[#2B2623]">Distance Units</span>
-              <div className="flex rounded-lg bg-[#EFE7D8] p-0.5 text-xs font-semibold">
+            <div className="flex items-center justify-between rounded border border-line bg-white px-4 py-3">
+              <span className="text-[15px] font-medium text-ink">Distances</span>
+              <div className="flex rounded bg-wash p-0.5 text-[15px] font-semibold">
                 {(['km', 'mi'] as const).map((unit) => (
                   <button
                     key={unit}
                     type="button"
                     onClick={() => setDraft((d) => ({ ...d, distanceUnit: unit }))}
-                    className={`rounded-md px-3 py-1 transition cursor-pointer ${
+                    className={`rounded px-3 py-1 transition ${
                       draft.distanceUnit === unit
-                        ? 'bg-[#2B2623] text-[#FAF6EE]'
-                        : 'text-[#6E655D]'
+                        ? 'bg-ink text-white'
+                        : 'text-muted'
                     }`}
                   >
-                    {unit === 'km' ? 'Kilometres (km)' : 'Miles (mi)'}
+                    {unit === 'km' ? 'Kilometres' : 'Miles'}
                   </button>
                 ))}
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 rounded-xl border border-[#2B2623]/15 bg-[#FAF6EE] px-4 py-3 text-xs cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded border border-line bg-white px-4 py-3 text-[15px]">
               <input
                 type="checkbox"
                 checked={draft.autoReverseGeocode}
                 onChange={(e) =>
                   setDraft((d) => ({ ...d, autoReverseGeocode: e.target.checked }))
                 }
-                className="mt-0.5 accent-[#C85A32]"
+                className="mt-0.5 accent-act"
               />
               <span>
                 <strong>Auto-name unnamed Timeline stops</strong> using OpenStreetMap Nominatim
@@ -230,14 +229,14 @@ export function SettingsModal({
               </span>
             </label>
 
-            <label className="flex items-start gap-2.5 rounded-xl border border-[#2B2623]/15 bg-[#FAF6EE] px-4 py-3 text-xs cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded border border-line bg-white px-4 py-3 text-[15px]">
               <input
                 type="checkbox"
                 checked={draft.autoMatchTransitLines}
                 onChange={(e) =>
                   setDraft((d) => ({ ...d, autoMatchTransitLines: e.target.checked }))
                 }
-                className="mt-0.5 accent-[#C85A32]"
+                className="mt-0.5 accent-act"
               />
               <span>
                 <strong>Find the real bus, train and tram lines</strong> for each ride using
@@ -249,35 +248,32 @@ export function SettingsModal({
 
           {/* Optional Gemini AI */}
           <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#C85A32]" />
-              <h3 className="font-display text-base font-semibold text-[#2B2623]">
-                Optional Gemini AI Companion
+              <h3 className="text-lg font-bold">
+                Gemini (optional)
               </h3>
-            </div>
-            <p className="text-xs leading-relaxed text-[#6E655D]">
-              Bring your own Gemini API key to auto-write warm daily travel journal summaries and
-              Polaroid captions. Stored only in your browser&apos;s local IndexedDB.
+            <p className="text-[15px] leading-normal text-muted">
+              Bring your own Gemini API key to write daily stories and photo captions. The key stays in
+              this browser.
             </p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-[#2B2623]">
-                  Gemini API Key
+                <label className="mb-1 block text-[15px] font-medium text-ink">
+                  Gemini API key
                 </label>
                 <input
                   type="password"
                   value={draft.geminiApiKey}
                   onChange={(e) => setDraft((d) => ({ ...d, geminiApiKey: e.target.value }))}
                   placeholder="AIza..."
-                  className="font-mono-ticket w-full rounded-lg border border-[#2B2623]/25 bg-[#FFFDF9] px-3 py-2 text-xs text-[#2B2623] focus:border-[#C85A32] focus:outline-none"
+                  className="field"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#2B2623]">Model</label>
+                <label className="mb-1 block text-[15px] font-medium text-ink">Model</label>
                 <select
                   value={draft.geminiModel}
                   onChange={(e) => setDraft((d) => ({ ...d, geminiModel: e.target.value }))}
-                  className="w-full rounded-lg border border-[#2B2623]/25 bg-[#FFFDF9] px-2.5 py-2 text-xs text-[#2B2623]"
+                  className="field"
                 >
                   <option value="gemini-2.5-flash">gemini-2.5-flash</option>
                   <option value="gemini-2.5-pro">gemini-2.5-pro</option>
@@ -288,49 +284,46 @@ export function SettingsModal({
 
           {/* Optional Google Photos Picker OAuth */}
           <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <Cloud className="h-4 w-4 text-[#2563A6]" />
-              <h3 className="font-display text-base font-semibold text-[#2B2623]">
-                Optional Google Photos Picker Sign-In
+              <h3 className="text-lg font-bold">
+                Google Photos sign-in (optional)
               </h3>
-            </div>
-            <p className="text-xs leading-relaxed text-[#6E655D]">
+            <p className="text-[15px] leading-normal text-muted">
               Already set up for this site, so you can leave this blank. To use your own Google Cloud
               project instead, create a Web OAuth Client ID in Google Cloud
               Console, enable <strong>Google Photos Picker API</strong>, and add{' '}
               <code>{window.location.origin}</code> under Authorized JavaScript origins.
             </p>
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#2B2623]">
-                Google Cloud OAuth 2.0 Client ID
+              <label className="mb-1 block text-[15px] font-medium text-ink">
+                Google Cloud client ID
               </label>
               <input
                 type="text"
                 value={draft.googleClientId}
                 onChange={(e) => setDraft((d) => ({ ...d, googleClientId: e.target.value }))}
                 placeholder="1234567890-xxxx.apps.googleusercontent.com"
-                className="font-mono-ticket w-full rounded-lg border border-[#2B2623]/25 bg-[#FFFDF9] px-3 py-2 text-xs text-[#2B2623] focus:border-[#2563A6] focus:outline-none"
+                className="field"
               />
             </div>
           </section>
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 border-t border-[#2B2623]/15 bg-[#F4EBDC] px-6 py-3.5">
+        <div className="flex justify-end gap-2 border-t border-line px-6 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-4 py-2 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+            className="btn"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="flex items-center gap-1.5 rounded-lg bg-[#2B2623] px-4 py-2 text-xs font-semibold text-[#FAF6EE] hover:bg-[#423B36] cursor-pointer"
+            className="btn btn-primary"
           >
             <Save className="h-3.5 w-3.5" />
-            Save Settings
+            Save settings
           </button>
         </div>
       </div>

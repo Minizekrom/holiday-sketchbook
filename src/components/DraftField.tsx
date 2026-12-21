@@ -1,41 +1,68 @@
 import { useState } from 'react';
 
+interface GrowingTextProps {
+  value: string;
+  onChange: (value: string) => void;
+  onBlur: () => void;
+  placeholder?: string;
+  ariaLabel: string;
+  className?: string;
+  /** For titles: wraps when long, but Enter finishes instead of starting a new line */
+  oneParagraph?: boolean;
+}
+
+/** A text box with no frame that is always as tall as its text. */
+export function GrowingText({
+  value,
+  onChange,
+  onBlur,
+  placeholder,
+  ariaLabel,
+  className = '',
+  oneParagraph = false,
+}: GrowingTextProps) {
+  return (
+    <div className={`grow-text ${className}`} data-value={value || placeholder}>
+      <textarea
+        rows={1}
+        value={value}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        onChange={(e) =>
+          onChange(oneParagraph ? e.target.value.replace(/\s*\n\s*/g, ' ') : e.target.value)
+        }
+        onKeyDown={(e) => {
+          if (oneParagraph && e.key === 'Enter') e.currentTarget.blur();
+        }}
+        onBlur={onBlur}
+      />
+    </div>
+  );
+}
+
 interface DraftFieldProps {
   value: string;
   onCommit: (value: string) => void;
-  multiline?: boolean;
-  rows?: number;
-  className: string;
+  className?: string;
   placeholder?: string;
-  ariaLabel?: string;
+  ariaLabel: string;
+  oneParagraph?: boolean;
 }
 
 /**
  * Keeps typing local and reports it on blur, so each keystroke redraws one field and not the
  * whole page. Give it a `key` that changes when the saved value should replace the draft.
  */
-export function DraftField({
-  value,
-  onCommit,
-  multiline = false,
-  rows,
-  className,
-  placeholder,
-  ariaLabel,
-}: DraftFieldProps) {
+export function DraftField({ value, onCommit, ...text }: DraftFieldProps) {
   const [draft, setDraft] = useState(value);
-  const shared = {
-    value: draft,
-    onBlur: () => {
-      if (draft !== value) onCommit(draft);
-    },
-    placeholder,
-    'aria-label': ariaLabel,
-    className,
-  };
-  return multiline ? (
-    <textarea rows={rows} onChange={(e) => setDraft(e.target.value)} {...shared} />
-  ) : (
-    <input type="text" onChange={(e) => setDraft(e.target.value)} {...shared} />
+  return (
+    <GrowingText
+      {...text}
+      value={draft}
+      onChange={setDraft}
+      onBlur={() => {
+        if (draft !== value) onCommit(draft);
+      }}
+    />
   );
 }

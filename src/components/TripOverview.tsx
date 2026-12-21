@@ -1,26 +1,18 @@
 import { useMemo, useState } from 'react';
-import {
-  ArrowRight,
-  Calendar,
-  Camera,
-  Compass,
-  MapPin,
-  Route,
-  TrainFront,
-  Undo2,
-} from 'lucide-react';
 import type {
   CleanupSummary,
   DayEntry,
   HolidayTrip,
+  SketchbookDay,
   TransportMode,
 } from '../types/sketchbook';
 import {
   formatDistance,
-  formatFriendlyDate,
+  formatLongDate,
   formatShortDate,
   TRANSPORT_META,
 } from '../utils/transportMeta';
+import { DraftField } from './DraftField';
 import { SketchMap } from './SketchMap';
 
 interface TripOverviewProps {
@@ -48,6 +40,12 @@ function describeCleanup({ strayPoints, tidiedRides, joinedLegs }: CleanupSummar
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
+/** The first photo of a day that has a preview. */
+function dayCover(day: SketchbookDay, photoUrls: Record<string, string>): string | undefined {
+  const ids = day.entries.flatMap((e) => (e.kind === 'stop' ? e.stop.photoIds : []));
+  return [...ids, ...day.unmatchedPhotoIds].find((id) => photoUrls[id]);
+}
+
 export function TripOverview({
   trip,
   photoUrls,
@@ -62,14 +60,10 @@ export function TripOverview({
   const cleanupChanged =
     cleanup && cleanup.strayPoints + cleanup.tidiedRides + cleanup.joinedLegs > 0;
   const [filterDayIdx, setFilterDayIdx] = useState<number | 'all'>('all');
-  const [titleDraft, setTitleDraft] = useState(trip.title);
-  const [subtitleDraft, setSubtitleDraft] = useState(trip.subtitle ?? '');
 
   const [trackedId, setTrackedId] = useState(trip.id);
   if (trip.id !== trackedId) {
     setTrackedId(trip.id);
-    setTitleDraft(trip.title);
-    setSubtitleDraft(trip.subtitle ?? '');
     setFilterDayIdx('all');
   }
 
@@ -122,291 +116,144 @@ export function TripOverview({
     return trip.days[filterDayIdx]?.unmatchedPhotoIds ?? [];
   }, [trip.days, filterDayIdx]);
 
+  const dates =
+    trip.dateStart === trip.dateEnd
+      ? formatLongDate(trip.dateStart)
+      : `${formatLongDate(trip.dateStart)} to ${formatLongDate(trip.dateEnd)}`;
+  const facts = [
+    count(trip.days.length, 'day', 'days'),
+    totals.totalDistance > 0 && formatDistance(totals.totalDistance, distanceUnit),
+    totals.totalStops > 0 && count(totals.totalStops, 'place', 'places'),
+    totals.transitLegs > 0 && count(totals.transitLegs, 'ride', 'rides'),
+    totals.totalPhotos > 0 && count(totals.totalPhotos, 'photo', 'photos'),
+  ].filter(Boolean);
+
   return (
-    <div className="paper-surface mx-auto max-w-7xl rounded-2xl border border-[#2B2623]/20 shadow-xl">
-      {/* Sketchbook Cover Header */}
-      <section className="rounded-t-2xl border-b border-[#2B2623]/15 bg-[#F4EBDC] px-6 py-7 sm:px-10">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl">
-            <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1 text-xs font-medium text-[#6E655D]">
-              <Calendar className="h-3.5 w-3.5 text-[#C85A32]" />
-              <span>
-                {formatFriendlyDate(trip.dateStart)} — {formatFriendlyDate(trip.dateEnd)}
-              </span>
-              {trip.isDemo && (
-                <span className="ml-1 rounded bg-[#C85A32]/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#C85A32]">
-                  Sample Trip
-                </span>
-              )}
-            </div>
-
-            <input
-              type="text"
-              value={titleDraft}
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={() => {
-                const t = titleDraft.trim();
-                if (t && t !== trip.title) onUpdateTripMeta({ title: t });
+    <div>
+      <section className="grid grid-cols-1 lg:min-h-[520px] lg:grid-cols-12">
+        <div className="flex min-w-0 flex-col justify-center px-[18px] py-10 sm:px-8 lg:col-span-5 lg:py-14 lg:pr-10 lg:pl-[max(32px,calc(120%-648px))]">
+          <h1 className="text-[clamp(42px,5.6vw,84px)] leading-none">
+            <DraftField
+              key={`${trip.id}|${trip.title}`}
+              oneParagraph
+              value={trip.title}
+              onCommit={(title) => {
+                const t = title.trim();
+                if (t) onUpdateTripMeta({ title: t });
               }}
-              className="font-display block w-full bg-transparent text-3xl font-bold text-[#2B2623] focus:border-b focus:border-[#C85A32] focus:outline-none sm:text-5xl"
+              ariaLabel="Holiday title"
             />
-            <input
-              type="text"
-              value={subtitleDraft}
-              onChange={(e) => setSubtitleDraft(e.target.value)}
-              onBlur={() => {
-                if (subtitleDraft !== (trip.subtitle ?? '')) {
-                  onUpdateTripMeta({ subtitle: subtitleDraft });
-                }
-              }}
-              placeholder="Add a holiday subtitle or travel companions..."
-              className="font-hand mt-1 block w-full bg-transparent text-2xl text-[#6E655D] focus:border-b focus:border-[#C85A32]/50 focus:outline-none"
-            />
-          </div>
-
-          {/* Key Trip Stamps */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="ink-box px-3.5 py-2.5 text-center">
-              <div className="font-mono-ticket text-[10px] uppercase text-[#6E655D]">
-                Distance
-              </div>
-              <div className="font-display text-lg font-bold text-[#2B2623]">
-                {formatDistance(totals.totalDistance, distanceUnit)}
-              </div>
-            </div>
-            <div className="ink-box px-3.5 py-2.5 text-center">
-              <div className="font-mono-ticket text-[10px] uppercase text-[#6E655D]">
-                Places
-              </div>
-              <div className="font-display text-lg font-bold text-[#2B2623]">
-                {totals.totalStops}
-              </div>
-            </div>
-            <div className="ink-box px-3.5 py-2.5 text-center">
-              <div className="font-mono-ticket text-[10px] uppercase text-[#6E655D]">
-                Transit Rides
-              </div>
-              <div className="font-display text-lg font-bold text-[#2D6A4F]">
-                {totals.transitLegs}
-              </div>
-            </div>
-            <div className="ink-box px-3.5 py-2.5 text-center">
-              <div className="font-mono-ticket text-[10px] uppercase text-[#6E655D]">
-                Snapshots
-              </div>
-              <div className="font-display text-lg font-bold text-[#C85A32]">
-                {totals.totalPhotos}
-              </div>
-            </div>
-          </div>
+          </h1>
+          <DraftField
+            key={`${trip.id}|${trip.subtitle ?? ''}`}
+            oneParagraph
+            value={trip.subtitle ?? ''}
+            onCommit={(subtitle) => onUpdateTripMeta({ subtitle: subtitle.trim() })}
+            placeholder="Add a subtitle, or who came along"
+            ariaLabel="Subtitle"
+            className="font-hand mt-4 text-[28px] leading-tight font-medium"
+          />
+          <p className="mt-6 text-lg">
+            {dates}, {trip.dateEnd.slice(0, 4)}
+          </p>
+          <p className="mt-1 text-lg text-muted">{facts.join(', ')}</p>
         </div>
-      </section>
 
-      {/* Full-Trip Atlas + Transport Ledger */}
-      <section className="grid grid-cols-1 gap-6 p-6 sm:p-8 lg:grid-cols-12">
-        <div className="space-y-3 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display flex items-center gap-2 text-xl font-semibold text-[#2B2623]">
-              <Compass className="h-5 w-5 text-[#C85A32]" />
-              Complete Holiday Atlas
-            </h2>
-            <div className="no-print flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setFilterDayIdx('all')}
-                className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                  filterDayIdx === 'all'
-                    ? 'bg-[#2B2623] text-[#FAF6EE]'
-                    : 'border border-[#2B2623]/20 bg-[#FAF6EE] text-[#2B2623] hover:bg-[#EFE7D8]'
-                }`}
-              >
-                All {trip.days.length} Days
-              </button>
-              {trip.days.map((d, idx) => (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => setFilterDayIdx(idx)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                    filterDayIdx === idx
-                      ? 'bg-[#C85A32] text-[#FAF6EE]'
-                      : 'border border-[#2B2623]/20 bg-[#FAF6EE] text-[#2B2623] hover:bg-[#EFE7D8]'
-                  }`}
-                >
-                  Day {d.dayNumber}
-                </button>
-              ))}
-            </div>
-          </div>
-
+        <div className="h-[360px] lg:col-span-7 lg:h-auto">
           <SketchMap
             entries={mapEntries}
             photos={trip.photos}
             photoUrls={photoUrls}
             unmatchedPhotoIds={mapUnmatchedPhotos}
             distanceUnit={distanceUnit}
-            heightClass="h-[340px] sm:h-[420px]"
+            controls={
+              trip.days.length > 1 && (
+                <select
+                  aria-label="Days shown on the map"
+                  value={String(filterDayIdx)}
+                  onChange={(e) =>
+                    setFilterDayIdx(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                  }
+                  className="btn pr-2 pl-3 text-sm"
+                >
+                  <option value="all">Whole trip</option>
+                  {trip.days.map((d, idx) => (
+                    <option key={d.date} value={idx}>
+                      Day {d.dayNumber}
+                    </option>
+                  ))}
+                </select>
+              )
+            }
           />
         </div>
+      </section>
 
-        {/* Transport Ledger */}
-        <div className="space-y-4 lg:col-span-4">
-          <h2 className="font-display flex items-center gap-2 text-xl font-semibold text-[#2B2623]">
-            <TrainFront className="h-5 w-5 text-[#2D6A4F]" />
-            Transport Ledger
-          </h2>
-          <div className="ink-box space-y-3.5 p-4">
-            {totals.sortedModes.length === 0 ? (
-              <p className="text-sm text-[#6E655D]">
-                No route distances recorded yet.
-              </p>
-            ) : (
-              totals.sortedModes.map(([mode, dist]) => {
-                const meta = TRANSPORT_META[mode];
-                const pct =
-                  totals.totalDistance > 0
-                    ? Math.max(4, Math.round((dist / totals.totalDistance) * 100))
-                    : 0;
-                return (
-                  <div key={mode} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1.5 font-semibold text-[#2B2623]">
-                        <span>{meta.emoji}</span>
-                        <span>{meta.label}</span>
-                      </span>
-                      <span className="font-mono-ticket text-[#6E655D]">
-                        {formatDistance(dist, distanceUnit)} ({pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#EFE7D8]">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{ width: `${pct}%`, backgroundColor: meta.color }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {totals.sortedModes.length > 0 && (
-            <div className="no-print ink-box p-4 text-xs leading-relaxed text-[#5C534B]">
-              <p className="font-display mb-1 text-sm font-semibold text-[#2B2623]">GPS cleanup</p>
-              <p>
-                {cleanup
-                  ? describeCleanup(cleanup)
-                  : 'Remove points where the phone got lost, and join journeys it split in two.'}
-              </p>
+      <div className="page">
+        {totals.sortedModes.length > 0 && (
+          <section className="pt-9" aria-label="How you travelled">
+            <div className="flex h-[22px] gap-[3px]">
+              {totals.sortedModes.map(([mode, dist]) => (
+                <div
+                  key={mode}
+                  title={`${TRANSPORT_META[mode].label}, ${formatDistance(dist, distanceUnit)}`}
+                  className="min-w-1.5 basis-0"
+                  style={{ flexGrow: dist, backgroundColor: TRANSPORT_META[mode].color }}
+                />
+              ))}
+            </div>
+            <p className="mt-4 text-[15px] text-muted">
+              {cleanup
+                ? describeCleanup(cleanup)
+                : 'Clean up the GPS to remove points where the phone got lost and join journeys it split in two.'}{' '}
               {(!cleanup || cleanupChanged) && (
                 <button
                   type="button"
                   disabled={lookupBusy}
                   onClick={cleanup ? onUndoCleanup : onCleanGps}
-                  className="mt-2 flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-50 cursor-pointer"
+                  className="link"
                 >
-                  {cleanup ? (
-                    <Undo2 className="h-3.5 w-3.5 text-[#C85A32]" />
-                  ) : (
-                    <Route className="h-3.5 w-3.5 text-[#2D6A4F]" />
-                  )}
-                  <span>{cleanup ? 'Undo cleanup' : 'Clean up GPS'}</span>
+                  {cleanup ? 'Undo cleanup' : 'Clean up GPS'}
                 </button>
               )}
-            </div>
-          )}
-
-          <div className="ink-box bg-[#F7EFE1] p-4 text-xs leading-relaxed text-[#5C534B]">
-            <p className="font-display mb-1 text-sm font-semibold text-[#2B2623]">
-              Sketchbook Tip
             </p>
-            Flip into any day below to trace your exact routes, inspect public transport
-            lines &amp; station stops, edit place names, or add handwritten memories next
-            to your Polaroids.
-          </div>
-        </div>
-      </section>
+          </section>
+        )}
 
-      {/* Day-by-Day Postcard Chapters */}
-      <section className="border-t border-[#2B2623]/12 px-6 py-7 sm:px-8">
-        <h2 className="font-display mb-5 text-2xl font-semibold text-[#2B2623]">
-          Daily Chapters
-        </h2>
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {trip.days.map((day, idx) => {
-            // Find a cover photo for this day
-            let coverId: string | undefined;
-            for (const e of day.entries) {
-              if (e.kind === 'stop' && e.stop.photoIds.length > 0) {
-                coverId = e.stop.photoIds[0];
-                break;
-              }
-            }
-            if (!coverId && day.unmatchedPhotoIds.length > 0) {
-              coverId = day.unmatchedPhotoIds[0];
-            }
-            const coverUrl = coverId ? photoUrls[coverId] : undefined;
-
-            return (
-              <button
-                key={day.date}
-                type="button"
-                onClick={() => onSelectDay(idx)}
-                className="ink-box group flex flex-col overflow-hidden text-left transition hover:-translate-y-1 hover:border-[#C85A32]/60 cursor-pointer"
-              >
-                <div className="relative h-40 w-full overflow-hidden bg-[#EFE7D8]">
-                  {coverUrl ? (
-                    <img
-                      src={coverUrl}
-                      alt={day.title}
-                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center text-[#6E655D]/60">
-                      <MapPin className="h-8 w-8 mb-1" />
-                      <span className="font-hand text-lg">Day {day.dayNumber} Map Log</span>
-                    </div>
-                  )}
-                  <span className="font-mono-ticket absolute top-3 left-3 rounded-md bg-[#2B2623]/85 px-2.5 py-0.5 text-xs font-semibold text-[#FAF6EE]">
-                    Day {day.dayNumber} · {formatShortDate(day.date)}
+        <section className="pt-12 pb-20" aria-label="Days">
+          <div className="chapters">
+            {trip.days.map((day, idx) => {
+              const coverId = dayCover(day, photoUrls);
+              return (
+                <button
+                  key={day.date}
+                  type="button"
+                  onClick={() => onSelectDay(idx)}
+                  className="chapter"
+                >
+                  <span className="station">{day.dayNumber}</span>
+                  <span className="when block pt-2.5 pb-2.5 text-[15px] font-medium text-muted">
+                    {formatShortDate(day.date)}
+                    {day.stats.totalDistanceMeters > 0 &&
+                      `, ${formatDistance(day.stats.totalDistanceMeters, distanceUnit)}`}
                   </span>
-                </div>
-
-                <div className="flex flex-1 flex-col p-4">
-                  <h3 className="font-display text-lg font-semibold text-[#2B2623] group-hover:text-[#C85A32]">
-                    {day.title}
-                  </h3>
-                  <p className="mt-1.5 line-clamp-2 flex-1 text-xs leading-relaxed text-[#6E655D]">
-                    {day.summary}
-                  </p>
-
-                  <div className="mt-3 flex items-center justify-between border-t border-dashed border-[#2B2623]/15 pt-3 text-xs text-[#6E655D]">
-                    <div className="flex items-center gap-1.5">
-                      {day.stats.modesUsed.slice(0, 4).map((m) => (
-                        <span key={m} title={TRANSPORT_META[m].label}>
-                          {TRANSPORT_META[m].emoji}
-                        </span>
-                      ))}
-                      <span className="font-mono-ticket ml-1">
-                        {formatDistance(day.stats.totalDistanceMeters, distanceUnit)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {day.stats.photoCount > 0 && (
-                        <span className="flex items-center gap-0.5">
-                          <Camera className="h-3.5 w-3.5" />
-                          {day.stats.photoCount}
-                        </span>
-                      )}
-                      <ArrowRight className="h-4 w-4 text-[#C85A32] transition group-hover:translate-x-1" />
-                    </div>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                  {coverId && (
+                    <img
+                      src={photoUrls[coverId]}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      className="aspect-[3/2] w-full bg-wash object-cover"
+                    />
+                  )}
+                  <h3 className={`text-[23px] ${coverId ? 'mt-4' : ''}`}>{day.title}</h3>
+                  <p className="mt-2 line-clamp-3 text-muted">{day.summary}</p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

@@ -1,13 +1,13 @@
 import L from 'leaflet';
 
 const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const PAPER_LOOK = 'sepia(0.26) saturate(0.8) contrast(0.95) brightness(1.03)';
+const QUIET_LOOK = 'grayscale(0.85) brightness(1.12) contrast(0.86)';
 
 /**
- * Map images with the paper-atlas colours painted into each one as it arrives. A CSS filter
+ * Map images made pale and quiet, so routes stand out, as each one arrives. A CSS filter
  * over the whole map looks the same but is recalculated on every frame of a pan or zoom.
  */
-const PaperTiles = L.GridLayer.extend({
+const QuietTiles = L.GridLayer.extend({
   createTile(this: L.GridLayer, coords: L.Coords, done: L.DoneCallback) {
     const size = this.getTileSize();
     const canvas = document.createElement('canvas');
@@ -17,7 +17,7 @@ const PaperTiles = L.GridLayer.extend({
     image.onload = () => {
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.filter = PAPER_LOOK;
+        ctx.filter = QUIET_LOOK;
         ctx.drawImage(image, 0, 0, size.x, size.y);
       }
       done(undefined, canvas);
@@ -28,8 +28,8 @@ const PaperTiles = L.GridLayer.extend({
   },
 }) as unknown as new (options: L.GridLayerOptions) => L.GridLayer;
 
-export function createPaperTiles(): L.GridLayer {
-  return new PaperTiles({
+export function createMapTiles(): L.GridLayer {
+  return new QuietTiles({
     attribution:
       '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,

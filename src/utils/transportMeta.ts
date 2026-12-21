@@ -5,123 +5,101 @@ export interface TransportMetaInfo {
   label: string;
   shortLabel: string;
   color: string;
-  softBg: string;
   dashArray?: string;
   weight: number;
   isPublicTransit: boolean;
-  emoji: string;
 }
 
 export const TRANSPORT_META: Record<TransportMode, TransportMetaInfo> = {
   WALKING: {
     mode: 'WALKING',
-    label: 'Walking',
+    label: 'Walk',
     shortLabel: 'Walk',
-    color: '#C85A32',
-    softBg: '#F9ECE6',
+    color: '#C2410C',
     dashArray: '4, 7',
     weight: 4,
     isPublicTransit: false,
-    emoji: '🚶',
   },
   SUBWAY: {
     mode: 'SUBWAY',
-    label: 'Subway / Metro',
+    label: 'Subway',
     shortLabel: 'Subway',
     color: '#2563A6',
-    softBg: '#E8F0F8',
     dashArray: undefined,
     weight: 5,
     isPublicTransit: true,
-    emoji: '🚇',
   },
   TRAIN: {
     mode: 'TRAIN',
     label: 'Train',
     shortLabel: 'Train',
-    color: '#2D6A4F',
-    softBg: '#E6F2EC',
+    color: '#1E6B45',
     dashArray: undefined,
     weight: 5,
     isPublicTransit: true,
-    emoji: '🚆',
   },
   TRAM: {
     mode: 'TRAM',
-    label: 'Tram / Streetcar',
+    label: 'Tram',
     shortLabel: 'Tram',
-    color: '#C98A1B',
-    softBg: '#FBF3E2',
-    dashArray: '10, 4, 2, 4',
+    color: '#9A6700',
+    dashArray: undefined,
     weight: 4.5,
     isPublicTransit: true,
-    emoji: '🚊',
   },
   BUS: {
     mode: 'BUS',
     label: 'Bus',
     shortLabel: 'Bus',
     color: '#8A3B6B',
-    softBg: '#F5EBF1',
-    dashArray: '10, 6',
+    dashArray: undefined,
     weight: 4.5,
     isPublicTransit: true,
-    emoji: '🚌',
   },
   FERRY: {
     mode: 'FERRY',
-    label: 'Ferry / Boat',
+    label: 'Ferry',
     shortLabel: 'Ferry',
     color: '#1F7A8C',
-    softBg: '#E5F3F5',
     dashArray: '2, 6',
     weight: 4.5,
     isPublicTransit: true,
-    emoji: '⛴️',
   },
   CAR: {
     mode: 'CAR',
-    label: 'Car / Taxi',
+    label: 'Car',
     shortLabel: 'Car',
     color: '#7F5539',
-    softBg: '#F3ECE7',
     dashArray: undefined,
     weight: 3.5,
     isPublicTransit: false,
-    emoji: '🚗',
   },
   CYCLING: {
     mode: 'CYCLING',
     label: 'Cycling',
     shortLabel: 'Bike',
-    color: '#6B8E23',
-    softBg: '#EFF4E4',
+    color: '#4D7C0F',
     dashArray: '6, 5',
     weight: 4,
     isPublicTransit: false,
-    emoji: '🚲',
   },
   FLYING: {
     mode: 'FLYING',
     label: 'Flight',
     shortLabel: 'Flight',
     color: '#4A5568',
-    softBg: '#EDF0F4',
     dashArray: '12, 8',
     weight: 3.5,
     isPublicTransit: false,
-    emoji: '✈️',
   },
   OTHER: {
     mode: 'OTHER',
-    label: 'Transit',
+    label: 'Other travel',
     shortLabel: 'Other',
-    color: '#6E655D',
-    softBg: '#F0EDE8',
+    color: '#56627A',
     dashArray: '6, 6',
     weight: 3.5,
     isPublicTransit: false,
-    emoji: '🧭',
   },
 };
 
@@ -140,11 +118,11 @@ export const ALL_TRANSPORT_MODES: TransportMode[] = [
 
 export const WEATHER_STICKERS: Array<{ id: WeatherSticker; emoji: string; label: string }> = [
   { id: 'sunny', emoji: '☀️', label: 'Sunny' },
-  { id: 'partly-cloudy', emoji: '⛅', label: 'Partly Cloudy' },
-  { id: 'breezy', emoji: '🍃', label: 'Crisp & Breezy' },
+  { id: 'partly-cloudy', emoji: '⛅', label: 'Partly cloudy' },
+  { id: 'breezy', emoji: '🍃', label: 'Breezy' },
   { id: 'rainy', emoji: '🌧️', label: 'Rainy' },
   { id: 'snowy', emoji: '❄️', label: 'Snowy' },
-  { id: 'starry', emoji: '🌙', label: 'Clear Evening' },
+  { id: 'starry', emoji: '🌙', label: 'Clear evening' },
 ];
 
 export function formatDistance(meters: number, unit: 'km' | 'mi' = 'km'): string {
@@ -170,11 +148,11 @@ export function formatDuration(minutes: number): string {
   if (rounded < 60) return `${rounded} min`;
   const hrs = Math.floor(rounded / 60);
   const mins = rounded % 60;
-  return mins === 0 ? `${hrs} hr` : `${hrs}h ${mins}m`;
+  return mins === 0 ? `${hrs} hr` : `${hrs} hr ${mins} min`;
 }
 
 // Creating a formatter is slow, so share one between all the cards
-const clockFormat = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+const clockFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 
 export function formatClockTime(iso: string): string {
   const d = new Date(iso);
@@ -185,7 +163,7 @@ export function formatClockTime(iso: string): string {
 export function formatTimeRange(startIso: string, endIso: string): string {
   const s = formatClockTime(startIso);
   const e = formatClockTime(endIso);
-  if (s && e && s !== e) return `${s} – ${e}`;
+  if (s && e && s !== e) return `${s} to ${e}`;
   return s || e || '';
 }
 
@@ -199,6 +177,14 @@ export function formatFriendlyDate(yyyyMmDd: string): string {
     day: 'numeric',
     year: 'numeric',
   });
+}
+
+/** "Tuesday 14 October", in the order the reader's language uses. */
+export function formatLongDate(yyyyMmDd: string): string {
+  const parts = yyyyMmDd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return yyyyMmDd;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
 export function formatShortDate(yyyyMmDd: string): string {

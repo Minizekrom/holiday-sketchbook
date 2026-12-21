@@ -1,17 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import {
-  BookOpen,
-  ChevronLeft,
-  ChevronRight,
-  ImagePlus,
-  Loader2,
-  Plus,
-  Printer,
-  Settings,
-  Trash2,
-  X,
-} from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -39,7 +27,7 @@ import { cleanTrip, findSplitRides, joinSplitRide, undoCleanup } from './service
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
 import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
 import { usePhotoThumbs } from './hooks/usePhotoThumbs';
-import { formatShortDate, TRANSPORT_META } from './utils/transportMeta';
+import { formatShortDate } from './utils/transportMeta';
 import { TripOverview } from './components/TripOverview';
 import { DaySpread } from './components/DaySpread';
 import { ImportWizardModal } from './components/ImportWizardModal';
@@ -48,6 +36,21 @@ import { SettingsModal } from './components/SettingsModal';
 import { PrintSketchbookView } from './components/PrintSketchbookView';
 
 const NO_PHOTOS: Record<string, SketchPhoto> = {};
+
+/** Gives a sample trip saved by an older version the current sample pictures. */
+function withFreshSamplePictures(trip: HolidayTrip): HolidayTrip {
+  if (!trip.isDemo) return trip;
+  const fresh = createDemoTrip().photos;
+  return {
+    ...trip,
+    photos: Object.fromEntries(
+      Object.entries(trip.photos).map(([id, photo]) => [
+        id,
+        fresh[id] ? { ...photo, demoDataUrl: fresh[id].demoDataUrl } : photo,
+      ])
+    ),
+  };
+}
 
 function findRoute(trip: HolidayTrip | undefined, routeId: string): TimelineRoute | undefined {
   for (const day of trip?.days ?? []) {
@@ -82,6 +85,37 @@ function mapRoute(
   };
 }
 
+function DayTab({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  // Keep the open day in sight on long trips
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [active]);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-current={active ? 'page' : undefined}
+      onClick={onClick}
+      className={`shrink-0 border-y-3 whitespace-nowrap ${
+        active
+          ? 'border-t-transparent border-b-act font-bold'
+          : 'border-transparent font-medium text-muted hover:text-ink'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function App() {
   const [trips, setTrips] = useState<HolidayTrip[]>([]);
   const [activeTripId, setActiveTripId] = useState<string | null>(null);
@@ -92,6 +126,7 @@ export function App() {
   const [showImport, setShowImport] = useState(false);
   const [showAddPhotos, setShowAddPhotos] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone?: 'info' | 'error' } | null>(null);
 
   const [geocodeStatus, setGeocodeStatus] = useState<{
@@ -136,7 +171,7 @@ export function App() {
             setActiveTripId(demo.id);
           }
         } else {
-          setTrips(loadedTrips);
+          setTrips(loadedTrips.map(withFreshSamplePictures));
           setActiveTripId(loadedTrips[0].id);
           if (loadedTrips.some((t) => !t.isDemo)) void protectStorage();
         }
@@ -684,224 +719,165 @@ export function App() {
 
   if (loading || !activeTrip) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#EAE0CE] text-[#2B2623]">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-5 w-5 animate-spin text-[#C85A32]" />
-          <span>Opening your sketchbook...</span>
-        </div>
-      </div>
+      <p className="flex min-h-screen items-center justify-center text-lg font-medium">
+        Opening your sketchbook...
+      </p>
     );
   }
 
   const currentDay =
     typeof activeView === 'number' ? activeTrip.days[activeView] ?? null : null;
 
+  /** Opens a day from the bottom of the page, or the cover when there is no such day. */
+  const goTo = (dayIndex: number) => {
+    setActiveView(activeTrip.days[dayIndex] ? dayIndex : 'overview');
+    window.scrollTo(0, 0);
+  };
+
+  const busyMessage = geocodeStatus.active
+    ? `Naming places on OpenStreetMap, ${geocodeStatus.done} of ${geocodeStatus.total}${
+        geocodeStatus.currentName ? `: ${geocodeStatus.currentName}` : ''
+      }`
+    : lineStatus.active
+      ? `Matching rides to real bus and train lines on OpenStreetMap, ${lineStatus.done} of ${lineStatus.total}`
+      : null;
+
+  const actions: Array<{ label: string; run: () => void; disabled?: boolean; title?: string }> = [
+    {
+      label: 'Add photos',
+      run: () => setShowAddPhotos(true),
+      disabled: geocodeStatus.active,
+      title: geocodeStatus.active ? 'Wait until the places have been named' : undefined,
+    },
+    { label: 'Print', run: () => void handlePrint(), title: 'Print, or save as a PDF' },
+    { label: 'Settings', run: () => setShowSettings(true) },
+  ];
+  if (trips.length > 1) {
+    actions.push({
+      label: 'Delete trip',
+      run: () => void handleDeleteTrip(activeTrip),
+      title: `Delete ${activeTrip.title}`,
+    });
+  }
+
   return (
-    <div className="min-h-screen pb-14">
-      {/* Top Sketchbook Binding Bar */}
-      <nav className="no-print sticky top-0 z-[500] border-b border-[#2B2623]/15 bg-[#F4EBDC]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-          {/* Brand + Trip Switcher */}
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setActiveView('overview')}
-              className="flex items-center gap-2 text-left cursor-pointer"
-            >
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#2B2623] text-[#FAF6EE] shadow-xs">
-                <BookOpen className="h-5 w-5" />
-              </span>
-              <div className="hidden sm:block">
-                <div className="font-display text-lg font-bold leading-none text-[#2B2623]">
-                  WanderSketch
-                </div>
-                <div className="font-hand text-sm leading-none text-[#6E655D]">
-                  Holiday Travel Sketchbook
-                </div>
-              </div>
-            </button>
+    <div className="min-h-screen">
+      <header className="no-print sticky top-0 z-[500] border-b border-line bg-white">
+        <div className="page flex flex-wrap items-stretch gap-x-6 lg:h-[59px] lg:flex-nowrap">
+          <button
+            type="button"
+            onClick={() => setActiveView('overview')}
+            className="hidden text-[19px] font-extrabold tracking-tight lg:block"
+          >
+            WanderSketch
+          </button>
 
-            <div className="h-6 w-px bg-[#2B2623]/15" />
+          <select
+            aria-label="Holiday"
+            value={activeTrip.id}
+            onChange={(e) => {
+              setActiveTripId(e.target.value);
+              setActiveView('overview');
+            }}
+            className="h-[51px] max-w-[70%] min-w-0 truncate bg-white text-[17px] font-bold lg:h-auto lg:max-w-[230px] lg:text-base lg:font-medium lg:text-muted"
+          >
+            {trips.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title}
+              </option>
+            ))}
+          </select>
 
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Select holiday trip"
-                value={activeTrip.id}
-                onChange={(e) => {
-                  setActiveTripId(e.target.value);
-                  setActiveView('overview');
-                }}
-                className="max-w-[180px] sm:max-w-[240px] truncate rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-2.5 py-1.5 text-xs font-semibold text-[#2B2623] focus:border-[#C85A32] focus:outline-none"
+          <nav
+            aria-label="Days"
+            className="no-scrollbar order-last flex h-11 w-full gap-6 overflow-x-auto lg:order-none lg:h-auto lg:w-auto lg:min-w-0 lg:flex-1"
+          >
+            <DayTab active={activeView === 'overview'} onClick={() => setActiveView('overview')}>
+              Cover
+            </DayTab>
+            {activeTrip.days.map((day, idx) => (
+              <DayTab key={day.date} active={activeView === idx} onClick={() => setActiveView(idx)}>
+                Day {day.dayNumber}
+                <span className="font-normal">, {formatShortDate(day.date)}</span>
+              </DayTab>
+            ))}
+          </nav>
+
+          <div className="hidden items-center gap-5 text-[15px] font-medium whitespace-nowrap lg:flex">
+            {actions.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                onClick={a.run}
+                disabled={a.disabled}
+                title={a.title}
+                className="hover:text-act disabled:opacity-45"
               >
-                {trips.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title} ({t.days.length}d)
-                  </option>
-                ))}
-              </select>
+                {a.label}
+              </button>
+            ))}
+            <button type="button" onClick={() => setShowImport(true)} className="btn btn-primary">
+              New holiday
+            </button>
+          </div>
 
-              {trips.length > 1 && (
+          <button
+            type="button"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className="ml-auto px-1 font-semibold lg:hidden"
+          >
+            {menuOpen ? 'Close' : 'Menu'}
+          </button>
+        </div>
+
+        {menuOpen && (
+          <div
+            className="absolute inset-x-0 top-full border-y border-line bg-white shadow-lg lg:hidden"
+            onClick={() => setMenuOpen(false)}
+          >
+            {[{ label: 'New holiday', run: () => setShowImport(true), disabled: false }, ...actions].map(
+              (a) => (
+                <button
+                  key={a.label}
+                  type="button"
+                  onClick={a.run}
+                  disabled={a.disabled}
+                  className="block w-full border-t border-line px-[18px] py-3 text-left font-semibold first:border-0 hover:bg-wash disabled:opacity-45"
+                >
+                  {a.label}
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </header>
+
+      {(busyMessage || previewsLeft > 0) && (
+        <div className="no-print bg-wash" role="status">
+          <div className="page flex flex-wrap items-center gap-x-6 py-2 text-[15px]">
+            {busyMessage && (
+              <span>
+                {busyMessage}
                 <button
                   type="button"
-                  title="Delete current sketchbook"
-                  onClick={() => handleDeleteTrip(activeTrip)}
-                  className="rounded-lg p-1.5 text-[#6E655D] hover:bg-red-100 hover:text-red-700 cursor-pointer"
+                  onClick={() =>
+                    (geocodeStatus.active ? geocodeAbortRef : lineAbortRef).current?.abort()
+                  }
+                  className="link ml-4"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  Stop
                 </button>
-              )}
-            </div>
-          </div>
-
-          {/* Right Action Controls */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowImport(true)}
-              className="flex items-center gap-1.5 rounded-lg bg-[#C85A32] px-3.5 py-1.5 text-xs font-semibold text-[#FAF6EE] shadow-xs hover:bg-[#B24C27] cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>New Holiday</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowAddPhotos(true)}
-              disabled={geocodeStatus.active}
-              title={
-                geocodeStatus.active
-                  ? 'Wait until the stops have been named'
-                  : 'Add photos to this sketchbook'
-              }
-              className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-45 cursor-pointer"
-            >
-              <ImagePlus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Add Photos</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handlePrint()}
-              title="Print or Save Sketchbook as PDF"
-              className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Print / PDF</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              title="Settings (Units, Gemini AI, Google Photos Picker)"
-              className="rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] p-1.5 text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Notebook Index Day Tabs */}
-        <div className="mx-auto max-w-7xl overflow-x-auto px-4 sm:px-6">
-          <div className="flex items-end gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => setActiveView('overview')}
-              className={`shrink-0 rounded-t-xl border border-b-0 px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-                activeView === 'overview'
-                  ? 'border-[#2B2623]/20 bg-[#FAF6EE] text-[#C85A32] shadow-xs'
-                  : 'border-transparent bg-[#E6DAC5]/70 text-[#6E655D] hover:bg-[#EFE7D8] hover:text-[#2B2623]'
-              }`}
-            >
-              Cover &amp; Overview
-            </button>
-
-            {activeTrip.days.map((day, idx) => {
-              const active = activeView === idx;
-              return (
-                <button
-                  key={day.date}
-                  type="button"
-                  onClick={() => setActiveView(idx)}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-t-xl border border-b-0 px-3.5 py-2 text-xs transition cursor-pointer ${
-                    active
-                      ? 'border-[#2B2623]/20 bg-[#FAF6EE] font-semibold text-[#2B2623] shadow-xs'
-                      : 'border-transparent bg-[#E6DAC5]/70 text-[#6E655D] hover:bg-[#EFE7D8] hover:text-[#2B2623]'
-                  }`}
-                >
-                  <span>Day {day.dayNumber}</span>
-                  <span className="font-mono-ticket text-[10px] opacity-70">
-                    {formatShortDate(day.date)}
-                  </span>
-                  {day.stats.modesUsed.length > 0 && (
-                    <span className="text-[11px]">
-                      {day.stats.modesUsed
-                        .slice(0, 2)
-                        .map((m) => TRANSPORT_META[m].emoji)
-                        .join('')}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </nav>
-
-      {/* Live Reverse-Geocoding Progress Banner */}
-      {geocodeStatus.active && (
-        <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
-          <div className="flex items-center justify-between rounded-xl border border-[#2D6A4F]/30 bg-[#E6F2EC] px-4 py-2 text-xs text-[#1F4B38]">
-            <div className="flex items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>
-                Naming unnamed stops via OpenStreetMap ({geocodeStatus.done} /{' '}
-                {geocodeStatus.total})
-                {geocodeStatus.currentName ? ` — ${geocodeStatus.currentName}` : ''}
               </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => geocodeAbortRef.current?.abort()}
-              className="rounded px-2 py-0.5 font-medium underline hover:bg-[#2D6A4F]/10 cursor-pointer"
-            >
-              Stop
-            </button>
+            )}
+            {previewsLeft > 0 && (
+              <span>Preparing photo previews, {previewsLeft} to go. This happens once per photo.</span>
+            )}
           </div>
         </div>
       )}
 
-      {lineStatus.active && (
-        <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
-          <div className="flex items-center justify-between rounded-xl border border-[#2563A6]/30 bg-[#E8F0F8] px-4 py-2 text-xs text-[#1B4A7A]">
-            <div className="flex items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>
-                Matching rides to real bus and train lines on OpenStreetMap ({lineStatus.done} /{' '}
-                {lineStatus.total})
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => lineAbortRef.current?.abort()}
-              className="rounded px-2 py-0.5 font-medium underline hover:bg-[#2563A6]/10 cursor-pointer"
-            >
-              Stop
-            </button>
-          </div>
-        </div>
-      )}
-
-      {previewsLeft > 0 && (
-        <div className="no-print mx-auto mt-3 max-w-7xl px-4 sm:px-6">
-          <div className="flex items-center gap-2 rounded-xl border border-[#2D6A4F]/30 bg-[#E6F2EC] px-4 py-2 text-xs text-[#1F4B38]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Preparing photo previews, {previewsLeft} to go. This only happens once per photo.
-          </div>
-        </div>
-      )}
-
-      {/* Main Interactive Sketchbook Surface */}
-      <main className="no-print px-3 pt-5 sm:px-6">
+      <main className="no-print">
         {activeView === 'overview' || !currentDay ? (
           <TripOverview
             trip={activeTrip}
@@ -922,6 +898,10 @@ export function App() {
           <>
             <DaySpread
               day={currentDay}
+              previousDay={activeTrip.days[(activeView as number) - 1]}
+              nextDay={activeTrip.days[(activeView as number) + 1]}
+              onPrevious={() => goTo((activeView as number) - 1)}
+              onNext={() => goTo((activeView as number) + 1)}
               photos={activeTrip.photos}
               photoUrls={photoUrls}
               distanceUnit={settings.distanceUnit}
@@ -949,49 +929,6 @@ export function App() {
               }
             />
 
-            {/* Bottom Page Turn Bar */}
-            <div className="mx-auto mt-5 flex max-w-7xl items-center justify-between text-xs">
-              <button
-                type="button"
-                onClick={() =>
-                  setActiveView(
-                    (activeView as number) === 0 ? 'overview' : (activeView as number) - 1
-                  )
-                }
-                className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3.5 py-2 font-medium text-[#2B2623] shadow-xs hover:bg-[#F2E9D8] cursor-pointer"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>
-                  {(activeView as number) === 0
-                    ? 'Cover & Overview'
-                    : `Day ${(activeView as number)}`}
-                </span>
-              </button>
-
-              <span className="font-hand hidden text-lg text-[#6E655D] sm:inline">
-                Use ← / → arrow keys to flip pages
-              </span>
-
-              {(activeView as number) < activeTrip.days.length - 1 ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveView((activeView as number) + 1)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3.5 py-2 font-medium text-[#2B2623] shadow-xs hover:bg-[#F2E9D8] cursor-pointer"
-                >
-                  <span>Day {(activeView as number) + 2}</span>
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setActiveView('overview')}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3.5 py-2 font-medium text-[#2B2623] shadow-xs hover:bg-[#F2E9D8] cursor-pointer"
-                >
-                  <span>Back to Cover</span>
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              )}
-            </div>
           </>
         )}
       </main>
@@ -1038,22 +975,20 @@ export function App() {
         />
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div
-          className={`no-print fixed bottom-5 right-5 z-[1100] flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-lg ${
-            toast.tone === 'error'
-              ? 'border-red-300 bg-red-50 text-red-900'
-              : 'border-[#2B2623]/20 bg-[#2B2623] text-[#FAF6EE]'
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          className={`no-print fixed right-4 bottom-4 left-4 z-[1100] flex items-start gap-5 rounded px-4 pt-3 pb-2 text-[15px] font-medium text-white shadow-lg sm:left-auto sm:max-w-md ${
+            toast.tone === 'error' ? 'bg-red-800' : 'bg-ink'
           }`}
         >
           <span>{toast.message}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="opacity-70 hover:opacity-100 cursor-pointer"
+            className="ml-auto font-bold underline underline-offset-4"
           >
-            <X className="h-3.5 w-3.5" />
+            Close
           </button>
         </div>
       )}

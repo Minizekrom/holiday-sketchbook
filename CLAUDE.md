@@ -27,8 +27,8 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `vite.config.ts` — Vite config (`base: './'` is required for GitHub Pages subpath hosting)
 - `.github/workflows/deploy.yml` — GitHub Pages CI/CD workflow
 - `src/types/sketchbook.ts` — Core domain types (`HolidayTrip`, `SketchbookDay`, `TimelineStop`, `TimelineRoute`, `SketchPhoto`, `TransportMode`, `AppSettings`)
-- `src/utils/transportMeta.ts` — Mode labels, sketchbook ink colors, Leaflet dashArrays, emoji stamps, distance/duration/date formatters
-- `src/index.css` — Sketchbook design tokens, paper grain, `.ink-box`, `.polaroid-card`, `.tape-strip`, `.notebook-ruled`, `.transit-stamp`, `.sketch-map`, and `@media print` rules
+- `src/utils/transportMeta.ts` — Mode labels, travel colours (all readable on white), Leaflet dashArrays, weather stickers, distance/duration/date formatters
+- `src/index.css` — Colours, fonts, the line, shared buttons and fields, pop-ups, and `@media print` rules
 - `src/services/timelineParser.ts` — Pure parser `parseTimelineContent` + `parseTimelineFiles` supporting:
   - Modern on-device Android/iPhone `Timeline.json` (`semanticSegments`, `visit`, `activity`, `timelinePath`)
   - Google Takeout Semantic Location History (`timelineObjects`, `placeVisit`, `activitySegment`, `waypointPath`, `transitPath` + `transitStops`)
@@ -55,18 +55,21 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `src/hooks/usePhotoThumbs.ts` — Small preview URLs for every photo, made once in a worker (`thumbnailQueue.ts`) and saved in IndexedDB under `<photoId>#thumb`
 - `src/hooks/useFullPhotoUrl.ts` — Loads one original photo, only while it is open in the viewer
 - `src/hooks/useStableCallback.ts` — Unchanging callbacks so memoised cards skip redraws
-- `src/utils/clusterPins.ts` — Groups overlapping photo pins on maps
+- `src/utils/clusterPins.ts` — Groups overlapping photo pins on maps; `groupStops.ts` does the same for stop pins ("2-4")
+- `src/utils/track.ts`, `src/utils/readableColor.ts` — How the line looks beside a stop, and colours that work on white
 - `src/components/`:
-  - `SketchMap.tsx` — Direct Leaflet map wrapper with `ResizeObserver`. Routes and pins share one canvas: `mapRoutes.ts` (lines), `mapPins.ts` (stop and photo pins), `mapTiles.ts` (OpenStreetMap images with the paper look painted in)
-  - `DraftField.tsx` — Text box that keeps typing local and reports on blur
-  - `DaySpread.tsx` — Two-column open-notebook daily view
-  - `TripOverview.tsx` — Cover page, full-trip atlas, transport ledger, and day postcard grid
+  - `SketchMap.tsx` — Direct Leaflet map wrapper with `ResizeObserver`. Routes and pins share one canvas: `mapRoutes.ts` (lines), `mapPins.ts` (stop and photo pins), `mapTiles.ts` (OpenStreetMap images made pale so routes stand out)
+  - `DraftField.tsx` — Frameless text box as tall as its text (`GrowingText`); `DraftField` also keeps typing local and reports on blur
+  - `DaySpread.tsx` — The day as a line of stops and rides, beside a map that stays in view
+  - `TripOverview.tsx` — Cover: title, whole-trip map, distance by travel mode, GPS cleanup, and the days as stations on a line
   - `StopCard.tsx`, `TransitLegCard.tsx`, `PolaroidCard.tsx`, `PhotoLightbox.tsx`
   - `ImportWizardModal.tsx`, `AddPhotosModal.tsx` (both use `PhotoImportPanel.tsx`), `SettingsModal.tsx`, `PrintSketchbookView.tsx`
 
 ## Design System & Conventions
-- **Aesthetic:** Illustrated travel sketchbook — warm cotton paper (`#FAF6EE`), desk parchment (`#EAE0CE`), deep charcoal ink (`#2B2623`), muted graphite (`#6E655D`), terracotta accent (`#C85A32`).
-- **Typography:** `Fraunces` (headings), `Caveat` (handwritten captions & margin notes), `Lora` (body prose), `JetBrains Mono` (transit times, tickets, distances).
+- **Look: station signs.** White page, ink `#14213D`, muted `#56627A`, line `#D3DAE3`, wash `#F1F4F8`, action blue `#1F4FD8`, station yellow `#FFCF33`. They are Tailwind colours (`text-ink`, `bg-wash`, `text-act`...) set in `@theme` in `src/index.css`; use those, not hex values. Shared pieces there: `.btn`, `.link`, `.field`, `.modal`, `.shot`, `.board`.
+- **The line is the one bold idea.** A day is one track down the page (`.stop`, `.ride`, `.station`), coloured by how you travelled, and the cover links the days the same way. Keep everything around it plain: no boxes around content, no icons or emoji as decoration (weather is the exception).
+- **Typography:** `Overpass` for everything, sentence case, 15px or larger for reading. `Caveat` (`font-hand`) only for words the traveller wrote: notes, captions, subtitle.
+- **Line colours:** draw with `trackColor()`, write names with `readableColor()`; real line colours can be too pale for white.
 - **Print / PDF:** Keep interactive controls marked with `.no-print` and maintain `PrintSketchbookView.tsx` (`.print-only`) for clean multi-page PDF export.
 
 ## Technical Constraints & Pitfalls

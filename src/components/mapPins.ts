@@ -1,4 +1,5 @@
 import L from 'leaflet';
+import { pinWidth } from '../utils/groupStops';
 
 /**
  * Map pins painted on the routes' canvas. As separate page elements, a few hundred pins make
@@ -43,35 +44,32 @@ const PinLayer = L.CircleMarker.extend({
   },
 }) as unknown as new (position: L.LatLngExpression, shape: PinShape) => L.CircleMarker;
 
+const PIN_HEIGHT = 32;
+
+/** A yellow pin with a stop's number, or the numbers of several stops in the same spot. */
 export function createStopPin(
   position: L.LatLngExpression,
-  stopNumber: number,
+  label: string,
   isSelected: boolean
 ): L.CircleMarker {
-  const radius = isSelected ? 17 : 14;
+  const width = pinWidth(label);
+  const left = -width / 2;
+  const top = -PIN_HEIGHT / 2;
   return new PinLayer(position, {
-    box: { left: -radius - 4, top: -radius - 4, width: radius * 2 + 8, height: radius * 2 + 12 },
+    box: { left: left - 3, top: top - 3, width: width + 6, height: PIN_HEIGHT + 6 },
     paint(ctx, x, y) {
-      // Soft drop shadow without a canvas blur, which is slow
-      ctx.fillStyle = 'rgba(43,38,35,0.14)';
-      for (const [grow, drop] of [[3, 3], [1, 2]]) {
-        ctx.beginPath();
-        ctx.arc(x, y + drop, radius + grow, 0, Math.PI * 2);
-        ctx.fill();
-      }
       ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = '#FAF6EE';
+      ctx.roundRect(x + left, y + top, width, PIN_HEIGHT, PIN_HEIGHT / 2);
+      ctx.fillStyle = isSelected ? '#1F4FD8' : '#FFCF33';
       ctx.fill();
-      ctx.beginPath();
-      ctx.arc(x, y, radius - 2.5, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? '#C85A32' : '#2B2623';
-      ctx.fill();
-      ctx.fillStyle = '#FAF6EE';
-      ctx.font = `700 ${isSelected ? 14 : 12}px Fraunces, serif`;
+      ctx.strokeStyle = isSelected ? '#FFFFFF' : '#14213D';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = isSelected ? '#FFFFFF' : '#14213D';
+      ctx.font = '700 15px Overpass, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(stopNumber), x, y + 0.5);
+      ctx.fillText(label, x, y + 1.5);
     },
   });
 }
@@ -113,12 +111,12 @@ export function createPhotoPin(
       ctx.rotate((tiltDeg * Math.PI) / 180);
       const left = -PHOTO_W / 2;
       const top = -PHOTO_H / 2;
-      ctx.fillStyle = 'rgba(43,38,35,0.1)';
+      ctx.fillStyle = 'rgba(20,33,61,0.1)';
       ctx.fillRect(left - 2, top + 1, PHOTO_W + 4, PHOTO_H + 4);
       ctx.fillRect(left - 1, top + 1, PHOTO_W + 2, PHOTO_H + 2);
-      ctx.fillStyle = '#FFFDF9';
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(left, top, PHOTO_W, PHOTO_H);
-      ctx.strokeStyle = estimated ? 'rgba(43,38,35,0.7)' : 'rgba(43,38,35,0.35)';
+      ctx.strokeStyle = estimated ? 'rgba(20,33,61,0.7)' : 'rgba(20,33,61,0.35)';
       ctx.lineWidth = 1;
       ctx.setLineDash(estimated ? [3, 2] : []);
       ctx.strokeRect(left + 0.5, top + 0.5, PHOTO_W - 1, PHOTO_H - 1);
@@ -126,17 +124,17 @@ export function createPhotoPin(
 
       if (count > 1) {
         const label = String(count);
-        ctx.font = '700 11px Fraunces, serif';
+        ctx.font = '700 12px Overpass, sans-serif';
         const width = Math.max(18, ctx.measureText(label).width + 8);
         const right = PHOTO_W / 2 + 10;
         ctx.beginPath();
         ctx.roundRect(right - width, top - 8, width, 18, 9);
-        ctx.fillStyle = '#C85A32';
+        ctx.fillStyle = '#14213D';
         ctx.fill();
-        ctx.fillStyle = '#FAF6EE';
+        ctx.fillStyle = '#FFFFFF';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, right - width / 2, top + 1.5);
+        ctx.fillText(label, right - width / 2, top + 2);
       }
     },
   });

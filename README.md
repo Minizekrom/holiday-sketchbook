@@ -7,7 +7,7 @@ A local-first, illustrated holiday travel sketchbook that turns your **Google Ma
 ## Features
 - **Google Maps Timeline Support:** Imports modern on-device Android/iPhone `Timeline.json` (with `timelinePath` breadcrumb stitching), Google Takeout Semantic Location History (`timelineObjects` including `transitPath` line names & station stops), `Records.json`, and `.gpx` tracks.
 - **Google Photos Import:** Drag-and-drop downloaded album `.zip` files, folders, or individual photos (reads EXIF timestamps/GPS + Google Takeout `.json` sidecars), or use optional **Google Photos Picker API** sign-in.
-- **Illustrated Day-by-Day Sketchbook:** Warm paper textures, interactive Leaflet atlas styled by transport mode (walking, subway, train, tram, bus, ferry, car, cycling, flight), numbered stop pins, taped Polaroids, inline-editable notes & transit line numbers, and a trip-wide Transport Ledger.
+- **Illustrated Day-by-Day Sketchbook:** Each day is one line down the page, coloured by how you travelled, with your stops as stations, photos, handwritten notes and a map beside it. The cover shows the whole trip and how far you went by each way of travelling.
 - **100% Private & Local-First:** All imported photos, timeline data, notes, and optional API keys are stored only in your browser's local IndexedDB (`wandersketch-db`).
 - **Optional Gemini AI Companion:** Bring your own Gemini API key in Settings to draft daily journal entries and Polaroid captions.
 - **Print / Save as PDF:** Built-in multi-page print stylesheet for exporting your holiday as a PDF sketchbook.

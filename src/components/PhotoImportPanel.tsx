@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Cloud, FolderUp, Image as ImageIcon, Loader2, Upload } from 'lucide-react';
+import { CheckCircle2, Cloud, FolderUp, Loader2, Upload } from 'lucide-react';
 import type { AppSettings, SketchPhoto } from '../types/sketchbook';
 import { DEFAULT_GOOGLE_CLIENT_ID } from '../config';
 import { importFromGooglePhotosPicker } from '../services/googlePhotosPicker';
@@ -103,58 +103,53 @@ export function PhotoImportPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start gap-3">
-        <div className="rounded-xl bg-[#F9ECE6] p-2.5 text-[#C85A32]">
-          <ImageIcon className="h-5 w-5" />
-        </div>
-        <div>
-          <h3 className="font-display text-lg font-semibold text-[#2B2623]">
-            Add Your Google Photos Album
+      <div>
+          <h3 className="text-lg font-bold">
+            Your photos
           </h3>
-          <p className="text-xs leading-relaxed text-[#6E655D]">
-            We read EXIF timestamps &amp; GPS coordinates (plus Google Takeout JSON sidecars)
-            to automatically pin each Polaroid to the right day and stop!
+          <p className="text-[15px] leading-normal text-muted">
+            Each photo goes to the right day and stop by itself, using the time and place saved
+            inside it.
           </p>
-        </div>
       </div>
 
       {/* Tab Switcher */}
-      <div className="flex gap-2 rounded-xl bg-[#EFE7D8] p-1 text-xs font-medium">
+      <div className="flex gap-2 rounded bg-wash p-1 text-[15px] font-medium">
         <button
           type="button"
           onClick={() => setPhotoTab('local')}
-          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 transition cursor-pointer ${
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded py-2 transition ${
             photoTab === 'local'
-              ? 'bg-[#FAF6EE] text-[#2B2623] shadow-xs'
-              : 'text-[#6E655D] hover:text-[#2B2623]'
+              ? 'bg-white text-ink'
+              : 'text-muted hover:text-ink'
           }`}
         >
           <FolderUp className="h-4 w-4" />
-          Upload Album ZIP / Folder / Photos
+          From this computer
         </button>
         <button
           type="button"
           onClick={() => setPhotoTab('google')}
-          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 transition cursor-pointer ${
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded py-2 transition ${
             photoTab === 'google'
-              ? 'bg-[#FAF6EE] text-[#2B2623] shadow-xs'
-              : 'text-[#6E655D] hover:text-[#2B2623]'
+              ? 'bg-white text-ink'
+              : 'text-muted hover:text-ink'
           }`}
         >
           <Cloud className="h-4 w-4" />
-          Google Photos Picker Sign-In
+          From Google Photos
         </button>
       </div>
 
       {photoTab === 'local' ? (
         <div className="space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="ink-box flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center transition hover:border-[#C85A32] hover:bg-[#FFFBF4]">
-              <Upload className="h-6 w-6 text-[#C85A32]" />
-              <span className="font-display text-sm font-semibold text-[#2B2623]">
-                Select Photos or Album .ZIP
+            <label className="flex flex-col items-center justify-center gap-2 rounded border-2 border-dashed border-muted/50 p-6 text-center hover:border-act hover:bg-wash">
+              <Upload className="h-6 w-6 text-act" />
+              <span className="text-sm font-semibold text-ink">
+                Choose photos or a ZIP
               </span>
-              <span className="text-[11px] text-[#6E655D]">
+              <span className="text-sm text-muted">
                 JPG, PNG, WebP, HEIC, .ZIP, or Takeout .json
               </span>
               <input
@@ -166,12 +161,12 @@ export function PhotoImportPanel({
               />
             </label>
 
-            <label className="ink-box flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center transition hover:border-[#2D6A4F] hover:bg-[#FFFBF4]">
-              <FolderUp className="h-6 w-6 text-[#2D6A4F]" />
-              <span className="font-display text-sm font-semibold text-[#2B2623]">
-                Select an Unzipped Folder
+            <label className="flex flex-col items-center justify-center gap-2 rounded border-2 border-dashed border-muted/50 p-6 text-center hover:border-act hover:bg-wash">
+              <FolderUp className="h-6 w-6 text-act" />
+              <span className="text-sm font-semibold text-ink">
+                Choose a folder
               </span>
-              <span className="text-[11px] text-[#6E655D]">
+              <span className="text-sm text-muted">
                 Imports every photo &amp; JSON inside the folder
               </span>
               <input
@@ -184,17 +179,17 @@ export function PhotoImportPanel({
             </label>
           </div>
 
-          <p className="text-[11px] text-[#6E655D]">
+          <p className="text-sm text-muted">
             <strong>Tip:</strong> In Google Photos, open your holiday album → click the
             top-right <strong>⋮</strong> menu → <strong>Download all</strong>, then drop
-            that <code>.zip</code> right here!
+            that <code>.zip</code> here.
           </p>
         </div>
       ) : (
-        <div className="ink-box space-y-3 p-5">
+        <div className="rounded border border-line space-y-3 p-5">
           {googleClientId ? (
             <>
-              <p className="text-xs leading-relaxed text-[#5C534B]">
+              <p className="text-[15px] leading-normal text-muted">
                 Sign in with Google to open the official Google Photos Picker, choose your
                 holiday photos, and import them directly into your local sketchbook. Photos
                 pass through a relay that stores nothing. Google removes photo locations, so they are worked out from your Maps Timeline.
@@ -204,41 +199,41 @@ export function PhotoImportPanel({
                   type="button"
                   onClick={handleStartGooglePicker}
                   disabled={Boolean(pickerAbortRef.current)}
-                  className="flex items-center gap-2 rounded-lg bg-[#2563A6] px-4 py-2 text-xs font-semibold text-[#FAF6EE] hover:bg-[#1E5088] disabled:opacity-50 cursor-pointer"
+                  className="btn btn-primary"
                 >
                   <Cloud className="h-4 w-4" />
-                  Open Google Photos Picker
+                  Open Google Photos
                 </button>
                 {pickerAbortRef.current && (
                   <button
                     type="button"
                     onClick={() => pickerAbortRef.current?.abort()}
-                    className="rounded-lg border border-[#2B2623]/20 px-3 py-2 text-xs text-[#6E655D] hover:bg-[#EFE7D8] cursor-pointer"
+                    className="rounded border border-line px-3 py-2 text-[15px] text-muted hover:bg-wash"
                   >
                     Cancel
                   </button>
                 )}
               </div>
               {pickerStatus && (
-                <p className="text-xs font-medium text-[#2563A6]">{pickerStatus}</p>
+                <p className="text-[15px] font-medium text-act">{pickerStatus}</p>
               )}
               {pickerUrl && (
                 <a
                   href={pickerUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-block text-xs font-semibold text-[#2563A6] underline"
+                  className="inline-block text-[15px] font-semibold text-act underline"
                 >
                   Google Photos didn&apos;t open? Click here
                 </a>
               )}
               {pickerError && (
-                <p className="rounded bg-red-50 p-2 text-xs text-red-700">{pickerError}</p>
+                <p className="rounded bg-red-50 p-2 text-[15px] text-red-700">{pickerError}</p>
               )}
             </>
           ) : (
-            <div className="space-y-2.5 text-xs text-[#5C534B]">
-              <p className="font-semibold text-[#2B2623]">
+            <div className="space-y-2.5 text-[15px] text-muted">
+              <p className="font-semibold text-ink">
                 Google Cloud OAuth Client ID not configured yet
               </p>
               <p>
@@ -250,7 +245,7 @@ export function PhotoImportPanel({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="rounded-lg border border-[#2B2623]/25 bg-[#FAF6EE] px-3 py-1.5 font-medium text-[#2B2623] hover:bg-[#EFE7D8] cursor-pointer"
+                className="btn"
               >
                 Open Settings to Add Client ID
               </button>
@@ -260,14 +255,14 @@ export function PhotoImportPanel({
       )}
 
       {photoLoading && (
-        <div className="flex items-center gap-2 text-xs text-[#6E655D]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#C85A32]" />
+        <div className="flex items-center gap-2 text-[15px] text-muted">
+          <Loader2 className="h-4 w-4 animate-spin text-act" />
           <span>{photoProgress || 'Processing photos...'}</span>
         </div>
       )}
 
       {photoWarnings.length > 0 && (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+        <div className="rounded border border-amber-300 bg-amber-50 p-3 text-[15px] text-amber-900 space-y-1">
           {photoWarnings.map((w, i) => (
             <p key={i}>{w}</p>
           ))}
@@ -275,7 +270,7 @@ export function PhotoImportPanel({
       )}
 
       {photos.length > 0 && (
-        <div className="rounded-xl border border-[#2D6A4F]/30 bg-[#E6F2EC]/70 p-4 text-xs text-[#1F4B38] space-y-1">
+        <div className="rounded border border-line bg-wash p-4 text-[15px] text-ink space-y-1">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 font-semibold text-sm">
               <CheckCircle2 className="h-4 w-4" />
@@ -284,15 +279,15 @@ export function PhotoImportPanel({
             <button
               type="button"
               onClick={onClearPhotos}
-              className="text-[11px] underline opacity-75 hover:opacity-100 cursor-pointer"
+              className="text-sm underline opacity-75 hover:opacity-100"
             >
               Clear photos
             </button>
           </div>
           <p>
-            {gpsPhotoCount} with GPS coordinates
+            {gpsPhotoCount} with a location
             {photoDateSpan
-              ? ` · Dates detected: ${photoDateSpan.min} → ${photoDateSpan.max}`
+              ? `, taken ${photoDateSpan.min} to ${photoDateSpan.max}`
               : ''}
           </p>
         </div>
