@@ -34,7 +34,8 @@ import {
 import { createDemoTrip } from './data/demoTrip';
 import { geocodeUnnamedStopsInTrip } from './services/geocoder';
 import { legsNeedingLookup, lookUpLines, type LegRef } from './services/transitLines';
-import { recordLineMatch } from './services/transitMatcher';
+import { recordLineMatch, reusePick } from './services/transitMatcher';
+import { cleanTrip, findSplitRides, joinSplitRide, undoCleanup } from './services/tripCleanup';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
 import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
 import { usePhotoThumbs } from './hooks/usePhotoThumbs';
@@ -54,6 +55,12 @@ function findRoute(trip: HolidayTrip | undefined, routeId: string): TimelineRout
   }
   return undefined;
 }
+
+const allRoutes = (trip: HolidayTrip) =>
+  trip.days.flatMap((d) => d.entries.flatMap((e) => (e.kind === 'route' ? [e.route] : [])));
+
+/** Lets React show and store the last changes before they are read back. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 function mapRoute(
   trip: HolidayTrip,
@@ -292,13 +299,32 @@ export function App() {
           (leg) => findRoute(current(), leg.routeId),
           (leg, match) => {
             if (match.status !== 'none') found++;
-            updateTripById(tripId, (t) => mapRoute(t, leg.routeId, (r) => recordLineMatch(r, match)));
+            updateTripById(tripId, (t) =>
+              mapRoute(t, leg.routeId, (r) => reusePick(recordLineMatch(r, match), allRoutes(t)))
+            );
           },
           (done, total) => setLineStatus({ active: true, done, total }),
           controller.signal,
           Boolean(routeIds)
         );
         if (controller.signal.aborted) return;
+
+        // Rides that fit nothing may be one ride the Timeline cut in two
+        await settle();
+        const now = current();
+        const splits = now && !routeIds && failed === 0 ? findSplitRides(now) : [];
+        if (splits.length > 0) {
+          setLineStatus({ active: true, done: 0, total: splits.length });
+          await lookUpLines(
+            splits.map((split) => ({ dayIndex: -1, routeId: split.firstId, split })),
+            (leg) => leg.split.joined,
+            (leg, match) => updateTripById(tripId, (t) => joinSplitRide(t, leg.split, match)),
+            (done, total) => setLineStatus({ active: true, done, total }),
+            controller.signal
+          );
+          if (controller.signal.aborted) return;
+        }
+
         if (failed > 0) {
           notify(
             `OpenStreetMap is busy: ${failed} ${failed === 1 ? 'ride was' : 'rides were'} not checked. Try again later.`,
@@ -348,11 +374,25 @@ export function App() {
     [notify]
   );
 
+  const handleCleanGps = () => {
+    if (!activeTrip) return;
+    const cleaned = cleanTrip(activeTrip);
+    updateTripById(cleaned.id, () => cleaned);
+    const { strayPoints, tidiedRides, joinedLegs } = cleaned.cleanup!;
+    notify(
+      strayPoints + tidiedRides + joinedLegs > 0
+        ? 'Cleaned up the GPS. You can undo it on this page.'
+        : 'The GPS was already clean.'
+    );
+    if (settings.autoMatchTransitLines) void settle().then(() => runLineLookup(cleaned.id));
+  };
+
   const handleTripCreated = async (
-    newTrip: HolidayTrip,
+    rawTrip: HolidayTrip,
     blobs: Record<string, Blob>,
     shouldAutoGeocode: boolean
   ) => {
+    const newTrip = cleanTrip(rawTrip);
     try {
       await savePhotoBlobs(blobs);
       await saveTrip(newTrip);
@@ -483,20 +523,34 @@ export function App() {
     routeId: string,
     patch: Partial<TimelineRoute>
   ) => {
-    updateActiveTrip((trip) => ({
-      ...trip,
-      days: trip.days.map((d, i) => {
-        if (i !== dayIndex) return d;
-        return {
+    updateActiveTrip((trip) => {
+      const next: HolidayTrip = {
+        ...trip,
+        days: trip.days.map((d, i) => {
+          if (i !== dayIndex) return d;
+          return {
+            ...d,
+            entries: d.entries.map((e) =>
+              e.kind === 'route' && e.route.id === routeId
+                ? { kind: 'route', route: { ...e.route, ...patch } }
+                : e
+            ),
+          };
+        }),
+      };
+      if (!patch.lineMatch?.pickedByUser) return next;
+      // The same trip on other days gets the same line
+      const picked = allRoutes(next).filter((r) => r.id === routeId);
+      return {
+        ...next,
+        days: next.days.map((d) => ({
           ...d,
           entries: d.entries.map((e) =>
-            e.kind === 'route' && e.route.id === routeId
-              ? { kind: 'route', route: { ...e.route, ...patch } }
-              : e
+            e.kind === 'route' ? { kind: 'route', route: reusePick(e.route, picked) } : e
           ),
-        };
-      }),
-    }));
+        })),
+      };
+    });
   };
 
   const handleUpdatePhotoCaption = (photoId: string, caption: string) => {
@@ -857,6 +911,12 @@ export function App() {
             onUpdateTripMeta={(patch) =>
               updateActiveTrip((trip) => ({ ...trip, ...patch }))
             }
+            lookupBusy={lookupBusy}
+            onCleanGps={handleCleanGps}
+            onUndoCleanup={() => {
+              updateActiveTrip(undoCleanup);
+              notify('Put your original GPS back.');
+            }}
           />
         ) : (
           <>

@@ -1,6 +1,7 @@
 import type {
   LatLng,
   ParsedTimelineData,
+  PathPoint,
   TimelineRoute,
   TimelineStop,
   TransitStop,
@@ -208,7 +209,7 @@ function parseSemanticSegments(
   segments: unknown[],
   stops: TimelineStop[],
   routes: TimelineRoute[],
-  pathPoints: Array<{ lat: number; lng: number; time: string }>
+  pathPoints: PathPoint[]
 ): void {
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i] as Record<string, unknown> | null;
@@ -449,7 +450,7 @@ function parseTimelineObjects(
 // ---------------------------------------------------------------------------
 function parseRawLocations(
   locations: unknown[],
-  pathPoints: Array<{ lat: number; lng: number; time: string }>
+  pathPoints: PathPoint[]
 ): void {
   // Sample generously if Records.json is massive so browser stays snappy
   const stride = locations.length > 50000 ? Math.ceil(locations.length / 50000) : 1;
@@ -459,14 +460,20 @@ function parseRawLocations(
     const coords = parseCoords(loc);
     const time = parseTimestamp(loc.timestamp ?? loc.timestampMs);
     if (coords && time) {
-      pathPoints.push({ lat: coords.lat, lng: coords.lng, time });
+      const accuracy = Number(loc.accuracy ?? NaN);
+      pathPoints.push({
+        lat: coords.lat,
+        lng: coords.lng,
+        time,
+        ...(Number.isFinite(accuracy) && { accuracyMeters: accuracy }),
+      });
     }
   }
 }
 
 function parseGpxContent(
   text: string,
-  pathPoints: Array<{ lat: number; lng: number; time: string }>
+  pathPoints: PathPoint[]
 ): void {
   // Lightweight regex parser works identically in browser & Node/Vitest without DOMParser dependency
   const trkptRegex =
@@ -537,7 +544,7 @@ function finishTimeline(
 export function parseTimelineContent(text: string, fileName: string): ParsedTimelineData {
   const stops: TimelineStop[] = [];
   const routes: TimelineRoute[] = [];
-  const pathPoints: Array<{ lat: number; lng: number; time: string }> = [];
+  const pathPoints: PathPoint[] = [];
   const detectedFormats: string[] = [];
 
   const lower = fileName.toLowerCase();
@@ -579,7 +586,7 @@ export function parseTimelineContent(text: string, fileName: string): ParsedTime
 export async function parseTimelineFiles(files: File[]): Promise<ParsedTimelineData> {
   const allStops: TimelineStop[] = [];
   const allRoutes: TimelineRoute[] = [];
-  const allPathPoints: Array<{ lat: number; lng: number; time: string }> = [];
+  const allPathPoints: PathPoint[] = [];
   const allOffsets: UtcOffset[] = [];
   const formatSet = new Set<string>();
 

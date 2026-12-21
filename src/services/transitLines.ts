@@ -1,16 +1,19 @@
-import type { HolidayTrip, TimelineRoute, TransitLineMatch } from '../types/sketchbook';
+import type { HolidayTrip, LatLng, TimelineRoute, TransitLineMatch } from '../types/sketchbook';
+import { haversineMeters } from '../utils/geo';
 import {
   matchTransitLine,
   needsLineLookup,
   OSM_ROUTE_TYPES,
   restoreOriginalLine,
-  searchRadiusMeters,
+  SEARCH_RADIUS_METERS,
   type OverpassElement,
 } from './transitMatcher';
 
 /**
- * Asks OpenStreetMap's Overpass service which public transport lines stop near both ends of a
- * leg. Only the two end points (rounded to about 10 m) are sent; nothing else leaves the browser.
+ * Asks OpenStreetMap's Overpass service which public transport lines stop near both ends of each
+ * leg. Only the two end points (rounded to about 100 m) and a rough box around the ride are sent;
+ * nothing else leaves the browser. The servers spend most of the time queueing, so several legs
+ * share one question.
  */
 
 const OVERPASS_SERVERS = [
@@ -22,14 +25,24 @@ const OVERPASS_SERVERS = [
 ];
 
 /** The server that answered last, tried first next time. */
-let preferredServer = 0;
+let preferredServer = OVERPASS_SERVERS[0];
+/** Servers that answered with something other than map data; not asked again until a reload. */
+const brokenServers = new Set<string>();
 
 /** Overpass asks for no more than about one query a second from one user. */
 const SPACING_MS = 1200;
 const RETRY_AFTER_MS = 5000;
+/** A server silent for this long gets a second one asked alongside it. */
+const SECOND_SERVER_AFTER_MS = 15_000;
+const GIVE_UP_AFTER_MS = 75_000;
+
+const MAX_LEGS_PER_QUESTION = 5;
+/** Long rides bring back a lot of track, so they are asked about on their own. */
+const LONG_RIDE_METERS = 50_000;
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
     const timer = setTimeout(resolve, ms);
     signal?.addEventListener(
       'abort',
@@ -42,18 +55,21 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-const round = (n: number) => n.toFixed(4);
+const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
 
 const RAIL_MODES = new Set(['TRAIN', 'SUBWAY', 'TRAM']);
+
+/** Rounding moves a point by up to this much, so the search reaches that much further. */
+const ROUNDING_METERS = 80;
 
 /**
  * Stops, platforms and stations near a point, as an Overpass set. For rail, also the tracks
  * themselves, because some railways are mapped without their stations listed on the line.
  */
-function stopsNear(lat: number, lng: number, radius: number, setName: string, rail: boolean): string {
-  const around = `(around:${radius},${round(lat)},${round(lng)})`;
+function stopsNear(point: string, setName: string, rail: boolean): string {
+  const around = `(around:${SEARCH_RADIUS_METERS + ROUNDING_METERS},${point})`;
   const tracks = rail
-    ? `\n  way(around:150,${round(lat)},${round(lng)})[railway~"^(rail|subway|light_rail|monorail|tram|narrow_gauge)$"];`
+    ? `\n  way(around:${150 + ROUNDING_METERS},${point})[railway~"^(rail|subway|light_rail|monorail|tram|narrow_gauge)$"];`
     : '';
   return `(
   node${around}[public_transport];
@@ -64,7 +80,10 @@ function stopsNear(lat: number, lng: number, radius: number, setName: string, ra
 )->.${setName};`;
 }
 
-/** The area the ride can be in, with room for lines that swing wide. Only line shapes inside it are sent back. */
+/**
+ * The area the ride can be in, with room for lines that swing wide. Only line shapes inside it are
+ * sent back. Its edges are rounded outwards, so repeat rides ask for the same area.
+ */
 function rideArea(route: TimelineRoute): string {
   const pts = [route.startCoords, route.endCoords, ...route.path];
   const lats = pts.map((p) => p.lat);
@@ -75,17 +94,23 @@ function rideArea(route: TimelineRoute): string {
   const east = Math.max(...lngs);
   const padLat = 0.02 + (north - south) * 0.3;
   const padLng = 0.02 + (east - west) * 0.3;
-  return [south - padLat, west - padLng, north + padLat, east + padLng].map(round).join(',');
+  const down = (n: number) => (Math.floor(n * 50) / 50).toFixed(2);
+  const up = (n: number) => (Math.ceil(n * 50) / 50).toFixed(2);
+  return [down(south - padLat), down(west - padLng), up(north + padLat), up(east + padLng)].join(',');
 }
 
-export function buildOverpassQuery(route: TimelineRoute): string | null {
+/**
+ * The part of a question about one leg, or null when it is not a public transport leg. The same
+ * for both directions, so the ride back can use the answer for the ride there.
+ */
+export function legQuery(route: TimelineRoute): string | null {
   const types = OSM_ROUTE_TYPES[route.mode];
   if (!types) return null;
-  const r = searchRadiusMeters(route.mode);
   const rail = RAIL_MODES.has(route.mode);
-  return `[out:json][timeout:25];
-${stopsNear(route.startCoords.lat, route.startCoords.lng, r, 'a', rail)}
-${stopsNear(route.endCoords.lat, route.endCoords.lng, r, 'b', rail)}
+  const round = (p: LatLng) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+  const [a, b] = [round(route.startCoords), round(route.endCoords)].sort();
+  return `${stopsNear(a, 'a', rail)}
+${stopsNear(b, 'b', rail)}
 (rel(bn.a);rel(bw.a);)->.ra;
 (rel(bn.b);rel(bw.b);)->.rb;
 rel.ra.rb[type=route][route~"^(${types.join('|')})$"]->.lines;
@@ -93,44 +118,122 @@ rel.ra.rb[type=route][route~"^(${types.join('|')})$"]->.lines;
 node(r.lines);
 out tags;
 way(r.lines:"platform");
-out tags;`;
+out tags;
+.lines out count;`;
 }
 
-async function runQuery(query: string, signal?: AbortSignal): Promise<OverpassElement[]> {
-  let lastError: unknown;
-  const order = [
-    OVERPASS_SERVERS[preferredServer],
-    ...OVERPASS_SERVERS.filter((_, i) => i !== preferredServer),
-  ];
-  for (const server of order) {
-    try {
-      const res = await fetch(server, {
-        method: 'POST',
-        body: new URLSearchParams({ data: query }),
-        signal,
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { elements?: OverpassElement[] };
-        preferredServer = OVERPASS_SERVERS.indexOf(server);
-        return data.elements ?? [];
-      }
-      lastError = new Error(`Overpass answered ${res.status}`);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      lastError = err;
+export function buildQuestion(parts: string[]): string {
+  return `[out:json][timeout:${20 + parts.length * 10}];\n${parts.join('\n')}`;
+}
+
+type AnswerElement = OverpassElement | { type: 'count' };
+
+/** Each part of a question ends with a count, which marks where the next leg's lines start. */
+export function splitAnswer(elements: AnswerElement[], parts: number): OverpassElement[][] {
+  const answers: OverpassElement[][] = [];
+  let current: OverpassElement[] = [];
+  for (const el of elements) {
+    if (el.type === 'count') {
+      answers.push(current);
+      current = [];
+    } else {
+      current.push(el);
     }
   }
-  throw lastError;
+  if (answers.length !== parts) throw new Error('Overpass sent back an incomplete answer');
+  return answers;
 }
 
-/** Looks up one leg: which lines fit it (nothing is changed on the leg). */
-export async function lookUpLine(current: TimelineRoute, signal?: AbortSignal): Promise<TransitLineMatch> {
-  // Judge the ride as the Timeline recorded it, not as redrawn on an earlier pick
-  const route = restoreOriginalLine(current);
-  const query = buildOverpassQuery(route);
-  if (!query) return { status: 'none', candidates: [] };
-  const elements = await runQuery(query, signal);
-  return matchTransitLine(route, elements);
+async function askServer(server: string, question: string, signal: AbortSignal): Promise<AnswerElement[]> {
+  const res = await fetch(server, {
+    method: 'POST',
+    body: new URLSearchParams({ data: question }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Overpass answered ${res.status}`);
+  const text = await res.text();
+  let data: { elements?: AnswerElement[]; remark?: string };
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    brokenServers.add(server);
+    throw new Error('Overpass did not answer with map data');
+  }
+  // It reports running out of time or memory this way, with an answer that looks complete
+  if (data.remark && /error/i.test(data.remark)) throw new Error(data.remark);
+  return data.elements ?? [];
+}
+
+/** The first good answer. The next server is asked when one fails, or is silent for a while. */
+function runQuestion(question: string, signal?: AbortSignal): Promise<AnswerElement[]> {
+  const working = OVERPASS_SERVERS.filter((s) => !brokenServers.has(s));
+  const servers = working.length > 0 ? working : OVERPASS_SERVERS;
+  const queue = [...servers].sort((a, b) => Number(b === preferredServer) - Number(a === preferredServer));
+
+  return new Promise((resolve, reject) => {
+    const asked: AbortController[] = [];
+    let waitingFor = 0;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+
+    const finish = (done: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(silence);
+      signal?.removeEventListener('abort', onAbort);
+      done();
+      for (const c of asked) c.abort();
+    };
+    const onAbort = () => finish(() => reject(new DOMException('Aborted', 'AbortError')));
+
+    const askNext = () => {
+      clearTimeout(silence);
+      const server = queue.shift();
+      if (!server) return;
+      const controller = new AbortController();
+      asked.push(controller);
+      const giveUp = setTimeout(() => controller.abort(), GIVE_UP_AFTER_MS);
+      waitingFor++;
+      askServer(server, question, controller.signal)
+        .then(
+          (elements) =>
+            finish(() => {
+              preferredServer = server;
+              resolve(elements);
+            }),
+          (err: unknown) => {
+            waitingFor--;
+            if (settled) return;
+            if (queue.length > 0) askNext();
+            // Giving up on a silent server also looks like an abort, but the user did not stop it
+            else if (waitingFor === 0) {
+              finish(() => reject(isAbort(err) ? new Error('Overpass did not answer in time') : err));
+            }
+          }
+        )
+        .finally(() => clearTimeout(giveUp));
+      // Never more than two at once, to stay polite
+      if (waitingFor < 2) silence = setTimeout(askNext, SECOND_SERVER_AFTER_MS);
+    };
+
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    askNext();
+  });
+}
+
+/** Answers already fetched since the page was opened, by the part of the question they answer. */
+const answers = new Map<string, OverpassElement[]>();
+const MAX_REMEMBERED_ANSWERS = 40;
+
+function remember(part: string, elements: OverpassElement[]) {
+  answers.set(part, elements);
+  if (answers.size > MAX_REMEMBERED_ANSWERS) {
+    for (const oldest of answers.keys()) {
+      answers.delete(oldest);
+      break;
+    }
+  }
 }
 
 export interface LegRef {
@@ -149,52 +252,109 @@ export function legsNeedingLookup(trip: HolidayTrip): LegRef[] {
   return legs;
 }
 
+/** Legs that ask exactly the same thing. */
+interface Ask {
+  part: string;
+  legs: LegRef[];
+}
+
 /**
- * Looks up every leg in turn, politely spaced. `getRoute` reads the leg as it is now (the user may
- * have edited it meanwhile) and `onResult` hands back each result to be saved straight away.
+ * Looks up legs a few at a time, politely spaced. `getRoute` reads the leg as it is now (the user
+ * may have edited it meanwhile) and `onResult` hands back each result to be saved straight away.
  */
-export async function lookUpLines(
-  legs: LegRef[],
-  getRoute: (leg: LegRef) => TimelineRoute | undefined,
-  onResult: (leg: LegRef, match: TransitLineMatch) => void,
+export async function lookUpLines<T extends LegRef>(
+  legs: T[],
+  getRoute: (leg: T) => TimelineRoute | undefined,
+  onResult: (leg: T, match: TransitLineMatch) => void,
   onProgress?: (done: number, total: number) => void,
   signal?: AbortSignal,
   /** Look up again even legs already looked up */
   force = false
 ): Promise<{ failed: number }> {
+  let done = 0;
   let failed = 0;
+  const progress = (count: number) => {
+    done += count;
+    onProgress?.(done, legs.length);
+  };
+
+  // Judge each ride as the Timeline recorded it, not as redrawn on an earlier pick
+  const current = (leg: T) => {
+    const route = getRoute(leg);
+    return route && (force || needsLineLookup(route)) ? restoreOriginalLine(route) : undefined;
+  };
+  const answer = (ask: Ask, elements: OverpassElement[]) => {
+    for (const leg of ask.legs as T[]) {
+      const route = current(leg);
+      if (route) onResult(leg, matchTransitLine(route, elements));
+    }
+    progress(ask.legs.length);
+  };
+
+  const asks = new Map<string, Ask>();
+  const batches: Ask[][] = [];
+  let open: Ask[] = [];
+  for (const leg of legs) {
+    const route = current(leg);
+    const part = route && legQuery(route);
+    if (!route || !part) {
+      if (route) onResult(leg, { status: 'none', candidates: [] });
+      progress(1);
+      continue;
+    }
+    const same = asks.get(part);
+    if (same) {
+      same.legs.push(leg);
+      continue;
+    }
+    const ask: Ask = { part, legs: [leg] };
+    asks.set(part, ask);
+    if (haversineMeters(route.startCoords, route.endCoords) > LONG_RIDE_METERS) {
+      batches.push([ask]);
+      continue;
+    }
+    if (open.length === 0) batches.push(open);
+    open.push(ask);
+    if (open.length === MAX_LEGS_PER_QUESTION) open = [];
+  }
+
   let failedInARow = 0;
-  for (let i = 0; i < legs.length; i++) {
-    // Every server busy twice running: stop rather than spend minutes failing
-    if (failedInARow >= 2) {
-      failed += legs.length - i;
-      onProgress?.(legs.length, legs.length);
-      break;
-    }
+  let asked = false;
+  while (batches.length > 0) {
     if (signal?.aborted) break;
-    if (i > 0) await sleep(SPACING_MS, signal).catch(() => undefined);
-    if (signal?.aborted) break;
-    const route = getRoute(legs[i]);
-    if (route && (force || needsLineLookup(route))) {
-      try {
-        let match: TransitLineMatch;
-        try {
-          match = await lookUpLine(route, signal);
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          // The public servers are often busy for a moment: wait, then try once more
-          await sleep(RETRY_AFTER_MS, signal);
-          match = await lookUpLine(route, signal);
-        }
-        onResult(legs[i], match);
-        failedInARow = 0;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') break;
-        failed++;
-        failedInARow++;
-      }
+    const batch = batches.shift()!;
+    const known = force ? [] : batch.filter((ask) => answers.has(ask.part));
+    for (const ask of known) answer(ask, answers.get(ask.part)!);
+    const unknown = batch.filter((ask) => !known.includes(ask));
+    if (unknown.length === 0) continue;
+
+    // Every server busy again and again: stop rather than spend minutes failing
+    if (failedInARow >= 3) {
+      const count = unknown.reduce((n, ask) => n + ask.legs.length, 0);
+      failed += count;
+      progress(count);
+      continue;
     }
-    onProgress?.(i + 1, legs.length);
+
+    try {
+      if (asked) await sleep(failedInARow > 0 ? RETRY_AFTER_MS : SPACING_MS, signal);
+      asked = true;
+      const parts = unknown.map((ask) => ask.part);
+      const elements = splitAnswer(await runQuestion(buildQuestion(parts), signal), parts.length);
+      failedInARow = 0;
+      unknown.forEach((ask, i) => {
+        remember(ask.part, elements[i]);
+        answer(ask, elements[i]);
+      });
+    } catch (err) {
+      if (isAbort(err)) break;
+      failedInARow++;
+      // The question may have been too big, so try it in halves. A single ride goes to the back,
+      // so one that never works does not hold up the rest
+      const half = Math.ceil(unknown.length / 2);
+      if (unknown.length > 1) batches.unshift(unknown.slice(0, half), unknown.slice(half));
+      else batches.push(unknown);
+    }
   }
   return { failed };
 }

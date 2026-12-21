@@ -5,9 +5,12 @@ import {
   Camera,
   Compass,
   MapPin,
+  Route,
   TrainFront,
+  Undo2,
 } from 'lucide-react';
 import type {
+  CleanupSummary,
   DayEntry,
   HolidayTrip,
   TransportMode,
@@ -26,6 +29,23 @@ interface TripOverviewProps {
   distanceUnit: 'km' | 'mi';
   onSelectDay: (dayIndex: number) => void;
   onUpdateTripMeta: (patch: { title?: string; subtitle?: string }) => void;
+  /** Stop naming or line matching is running; both rewrite the trip */
+  lookupBusy: boolean;
+  onCleanGps: () => void;
+  onUndoCleanup: () => void;
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function describeCleanup({ strayPoints, tidiedRides, joinedLegs }: CleanupSummary): string {
+  const parts = [
+    strayPoints > 0 && `removed ${count(strayPoints, 'stray GPS point', 'stray GPS points')}`,
+    tidiedRides > 0 && `tidied ${count(tidiedRides, 'route', 'routes')}`,
+    joinedLegs > 0 && `joined ${count(joinedLegs, 'split journey', 'split journeys')}`,
+  ].filter(Boolean);
+  if (parts.length === 0) return 'Checked, and nothing needed fixing.';
+  const text = parts.join(', ');
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
 export function TripOverview({
@@ -34,7 +54,13 @@ export function TripOverview({
   distanceUnit,
   onSelectDay,
   onUpdateTripMeta,
+  lookupBusy,
+  onCleanGps,
+  onUndoCleanup,
 }: TripOverviewProps) {
+  const cleanup = trip.cleanup;
+  const cleanupChanged =
+    cleanup && cleanup.strayPoints + cleanup.tidiedRides + cleanup.joinedLegs > 0;
   const [filterDayIdx, setFilterDayIdx] = useState<number | 'all'>('all');
   const [titleDraft, setTitleDraft] = useState(trip.title);
   const [subtitleDraft, setSubtitleDraft] = useState(trip.subtitle ?? '');
@@ -263,6 +289,32 @@ export function TripOverview({
               })
             )}
           </div>
+
+          {totals.sortedModes.length > 0 && (
+            <div className="no-print ink-box p-4 text-xs leading-relaxed text-[#5C534B]">
+              <p className="font-display mb-1 text-sm font-semibold text-[#2B2623]">GPS cleanup</p>
+              <p>
+                {cleanup
+                  ? describeCleanup(cleanup)
+                  : 'Remove points where the phone got lost, and join journeys it split in two.'}
+              </p>
+              {(!cleanup || cleanupChanged) && (
+                <button
+                  type="button"
+                  disabled={lookupBusy}
+                  onClick={cleanup ? onUndoCleanup : onCleanGps}
+                  className="mt-2 flex items-center gap-1.5 rounded-lg border border-[#2B2623]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs font-medium text-[#2B2623] hover:bg-[#EFE7D8] disabled:opacity-50 cursor-pointer"
+                >
+                  {cleanup ? (
+                    <Undo2 className="h-3.5 w-3.5 text-[#C85A32]" />
+                  ) : (
+                    <Route className="h-3.5 w-3.5 text-[#2D6A4F]" />
+                  )}
+                  <span>{cleanup ? 'Undo cleanup' : 'Clean up GPS'}</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="ink-box bg-[#F7EFE1] p-4 text-xs leading-relaxed text-[#5C534B]">
             <p className="font-display mb-1 text-sm font-semibold text-[#2B2623]">

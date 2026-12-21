@@ -7,6 +7,7 @@ import {
   matchTransitLine,
   recordLineMatch,
   restoreOriginalLine,
+  reusePick,
   type OverpassElement,
   type OverpassMember,
 } from '../transitMatcher';
@@ -152,6 +153,36 @@ describe('matchTransitLine', () => {
     expect(matchTransitLine(leg, elements).status).toBe('none');
   });
 
+  it('still finds the line with one GPS point far out, or a start 500 m from the stop', () => {
+    const elements = line({ route: 'bus', ref: '12' }, [wayAlong(135.0, 135.03)], STOPS);
+    const spike = busLeg({
+      path: [at(135.0051), at(135.007), at(135.009), at(135.012, LAT + 0.045), at(135.015), at(135.017), at(135.0199)],
+    });
+    expect(matchTransitLine(spike, elements).status).toBe('matched');
+    expect(matchTransitLine(busLeg({ startCoords: at(135.0051, LAT + 0.0045) }), elements).status).toBe('matched');
+  });
+
+  it('prefers the kind of line the Timeline named, and keeps the other on offer', () => {
+    const elements = [
+      ...line({ route: 'train', name: 'Through Express' }, [wayAlong(135.0, 135.03)], STOPS),
+      ...line({ route: 'subway', name: 'Karasuma Line' }, [wayAlong(135.0, 135.03)], STOPS),
+    ];
+    const match = matchTransitLine(busLeg({ mode: 'SUBWAY' }), elements);
+    expect(match.status).toBe('matched');
+    expect(match.candidates.map((c) => c.line)).toEqual(['Karasuma Line', 'Through Express']);
+    expect(match.chosenOsmId).toBe(match.candidates[0].osmId);
+  });
+
+  it('prefers the line that stops where the ride ended over an express on the same street', () => {
+    const elements = [
+      ...line({ route: 'bus', ref: 'X1' }, [wayAlong(135.0, 135.03)], [STOPS[0], STOPS[1], STOPS[5]]),
+      ...line({ route: 'bus', ref: '12' }, [wayAlong(135.0, 135.03)], STOPS),
+    ];
+    const match = matchTransitLine(busLeg(), elements);
+    expect(match.status).toBe('matched');
+    expect(match.candidates.find((c) => c.osmId === match.chosenOsmId)?.line).toBe('Bus 12');
+  });
+
   it('ignores lines of another kind', () => {
     const elements = line({ route: 'train', ref: 'S1' }, [wayAlong(135.0, 135.03)], STOPS);
     expect(matchTransitLine(busLeg(), elements).status).toBe('none');
@@ -238,5 +269,37 @@ describe('applying and undoing a line', () => {
     expect(undone.transitLine).toBeUndefined();
     expect(undone.transitColor).toBeUndefined();
     expect(undone.lineMatch?.status).toBe('choose');
+  });
+});
+
+describe('reusing a line the user picked', () => {
+  const both = (ways: LatLng[][], stops: typeof STOPS) => [
+    ...line({ route: 'bus', ref: '12' }, ways, stops),
+    ...line({ route: 'bus', ref: '15' }, ways, stops),
+  ];
+  const there = both([wayAlong(135.0, 135.03)], STOPS);
+  const back = both([wayAlong(135.03, 135.0)], [...STOPS].reverse());
+  const waiting = recordLineMatch(busLeg(), matchTransitLine(busLeg(), there));
+  const pick = waiting.lineMatch!.candidates.find((c) => c.line === 'Bus 15')!;
+  const picked = applyLineCandidate(waiting, { ...waiting.lineMatch!, pickedByUser: true }, pick.osmId);
+
+  const homeLeg = busLeg({
+    id: 'home',
+    startCoords: at(135.0199),
+    endCoords: at(135.0051),
+    path: [...busLeg().path].reverse(),
+  });
+  const home = recordLineMatch(homeLeg, matchTransitLine(homeLeg, back));
+
+  it('settles the same trip the other way, on the line going that way', () => {
+    expect(home.lineMatch?.status).toBe('choose');
+    const settled = reusePick(home, [picked]);
+    expect(settled.transitLine).toBe('Bus 15');
+    expect(settled.path[0].lng).toBeGreaterThan(settled.path[settled.path.length - 1].lng);
+  });
+
+  it('leaves other trips alone, and lines the user did not pick', () => {
+    expect(reusePick({ ...home, endCoords: at(135.03) }, [picked]).lineMatch?.status).toBe('choose');
+    expect(reusePick(home, [{ ...picked, lineMatch: { ...picked.lineMatch!, pickedByUser: undefined } }])).toBe(home);
   });
 });

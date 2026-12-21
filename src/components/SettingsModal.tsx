@@ -242,7 +242,7 @@ export function SettingsModal({
               <span>
                 <strong>Find the real bus, train and tram lines</strong> for each ride using
                 OpenStreetMap when creating a new sketchbook, and redraw rides on the real track.
-                Only where each ride starts and ends is sent.
+                Only roughly where each ride starts, ends and passes is sent.
               </span>
             </label>
           </section>

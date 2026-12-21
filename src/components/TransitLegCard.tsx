@@ -8,7 +8,7 @@ import {
   TrainFront,
   Undo2,
 } from 'lucide-react';
-import type { TimelineRoute } from '../types/sketchbook';
+import type { TimelineRoute, TransitLineMatch } from '../types/sketchbook';
 import { applyLineCandidate, restoreOriginalLine } from '../services/transitMatcher';
 import {
   formatDistance,
@@ -16,6 +16,9 @@ import {
   formatTimeRange,
   TRANSPORT_META,
 } from '../utils/transportMeta';
+
+/** What a ride keeps when the user turns the lines down, so it is not looked up again by itself. */
+const NOT_ON_A_LINE: TransitLineMatch = { status: 'none', candidates: [], dismissed: true };
 
 interface TransitLegCardProps {
   route: TimelineRoute;
@@ -51,10 +54,13 @@ export const TransitLegCard = memo(function TransitLegCard({
   const canFindLine = meta.isPublicTransit && (!match || match.status === 'none');
 
   const chooseLine = (osmId: number) => {
-    if (match) onUpdateRoute(route.id, applyLineCandidate(route, match, osmId));
+    if (match) {
+      const picked = { ...match, pickedByUser: true, dismissed: undefined };
+      onUpdateRoute(route.id, applyLineCandidate(route, picked, osmId));
+    }
   };
   const backToGpsLine = () => {
-    onUpdateRoute(route.id, { ...restoreOriginalLine(route), lineMatch: { status: 'none', candidates: [] } });
+    onUpdateRoute(route.id, { ...restoreOriginalLine(route), lineMatch: NOT_ON_A_LINE });
   };
 
   const commitLine = () => {
@@ -210,7 +216,7 @@ export const TransitLegCard = memo(function TransitLegCard({
             {choosing ? (
               <button
                 type="button"
-                onClick={() => onUpdateRoute(route.id, { lineMatch: { status: 'none', candidates: [] } })}
+                onClick={() => onUpdateRoute(route.id, { lineMatch: NOT_ON_A_LINE })}
                 className="rounded px-1.5 py-0.5 underline-offset-2 hover:underline cursor-pointer"
               >
                 None of these

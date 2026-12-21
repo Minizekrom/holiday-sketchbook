@@ -41,9 +41,7 @@ export const OSM_ROUTE_TYPES: Partial<Record<TransportMode, string[]>> = {
 };
 
 /** How far the Timeline's start or end may be from the stop actually used. */
-export function searchRadiusMeters(mode: TransportMode): number {
-  return mode === 'BUS' || mode === 'TRAM' ? 400 : 600;
-}
+export const SEARCH_RADIUS_METERS = 600;
 
 /** How far the GPS trail may stray from the line's track on average. */
 function maxOffTrackMeters(mode: TransportMode): number {
@@ -54,6 +52,22 @@ function maxOffTrackMeters(mode: TransportMode): number {
 function tieMarginMeters(mode: TransportMode): number {
   return mode === 'BUS' || mode === 'TRAM' ? 25 : 60;
 }
+
+/** Faster than this on average, stops included, and it was not this kind of line. */
+const TOP_AVERAGE_SPEED: Record<string, number> = {
+  bus: 28,
+  trolleybus: 20,
+  minibus: 28,
+  coach: 32,
+  tram: 20,
+  subway: 28,
+  monorail: 28,
+  light_rail: 28,
+  ferry: 25,
+};
+
+/** Share of the trail that may be plain wrong without spoiling the fit. */
+const WORST_SHARE = 0.25;
 
 const MAX_CHOICES = 4;
 const MAX_PATH_POINTS = 250;
@@ -280,15 +294,55 @@ function nameFit(given: string, candidate: TransitLineCandidate, tags?: Record<s
   return best;
 }
 
+/** Average distance off the track, leaving out the worst points: one bad GPS fix is not evidence. */
+function typicalOffTrack(offs: number[]): number {
+  const sorted = [...offs].sort((a, b) => a - b);
+  const drop = sorted.length >= 3 ? Math.ceil(sorted.length * WORST_SHARE) : 0;
+  const kept = sorted.slice(0, sorted.length - drop);
+  return kept.reduce((sum, m) => sum + m, 0) / kept.length;
+}
+
+interface FittedLine {
+  candidate: TransitLineCandidate;
+  tags: Record<string, string>;
+  /** Metres off the track plus everything else that speaks against the line; lower is better */
+  score: number;
+}
+
+/** What speaks against a line besides the trail, in metres so it can be added to it. */
+function doubts(
+  route: TimelineRoute,
+  routeType: string,
+  stopGaps: number,
+  riddenLength: number,
+  straight: number
+): number {
+  const margin = tieMarginMeters(route.mode);
+  // A line that stops closer to where the ride began and ended is more likely
+  let total = stopGaps * 0.15;
+  // The Timeline's own distance, when it is more than the straight line between the ends
+  if (route.distanceMeters > straight * 1.05) {
+    const difference = Math.abs(riddenLength - route.distanceMeters) / route.distanceMeters;
+    total += Math.min(1, Math.max(0, difference - 0.15)) * margin * 2;
+  }
+  const topSpeed = TOP_AVERAGE_SPEED[routeType];
+  if (topSpeed && route.durationMinutes >= 3 && riddenLength / (route.durationMinutes * 60) > topSpeed) {
+    total += margin * 2;
+  }
+  // The first kind listed is what the Timeline said; the others are only sometimes mapped that way
+  if (routeType !== OSM_ROUTE_TYPES[route.mode]?.[0]) total += margin * 1.2;
+  return total;
+}
+
 /** Fits one OpenStreetMap line to a leg, or says why it does not fit (null). */
 function fitLine(
   route: TimelineRoute,
   relation: OverpassElement,
   tagsOf: Map<string, Record<string, string>>
-): TransitLineCandidate | null {
+): FittedLine | null {
   const tags = relation.tags ?? {};
   const members = relation.members ?? [];
-  const radius = searchRadiusMeters(route.mode);
+  const radius = SEARCH_RADIUS_METERS;
 
   const ways = members
     .filter((m) => m.type === 'way' && !isStopRole(m.role) && m.geometry)
@@ -373,7 +427,7 @@ function fitLine(
   const trail = route.path.length > 2 ? route.path.slice(1, -1) : [];
   const offTrackMeters =
     trail.length > 0
-      ? trail.reduce((sum, p) => sum + projectOntoTrack(riddenTrack, p).offMeters, 0) / trail.length
+      ? typicalOffTrack(trail.map((p) => projectOntoTrack(riddenTrack, p).offMeters))
       : (board.gap + alight.gap) / 2;
   if (offTrackMeters > maxOffTrackMeters(route.mode)) return null;
 
@@ -386,14 +440,20 @@ function fitLine(
       : [];
 
   return {
-    osmId: relation.id,
-    line: lineLabel(tags),
-    color: lineColor(tags),
-    operator:
-      tags['operator:en'] || tags.operator || tags['network:en'] || tags.network || undefined,
-    path: thinOut(ridden, MAX_PATH_POINTS),
-    stops: riddenStops,
-    offTrackMeters: Math.round(offTrackMeters),
+    candidate: {
+      osmId: relation.id,
+      line: lineLabel(tags),
+      color: lineColor(tags),
+      operator:
+        tags['operator:en'] || tags.operator || tags['network:en'] || tags.network || undefined,
+      path: thinOut(ridden, MAX_PATH_POINTS),
+      stops: riddenStops,
+      offTrackMeters: Math.round(offTrackMeters),
+    },
+    tags,
+    score:
+      offTrackMeters +
+      doubts(route, tags.route ?? '', board.gap + alight.gap, riddenLength, straight),
   };
 }
 
@@ -408,12 +468,12 @@ export function matchTransitLine(route: TimelineRoute, elements: OverpassElement
     (el) => el.type === 'relation' && el.tags?.type === 'route' && wanted.has(el.tags.route ?? '')
   );
 
-  const fitted: Array<{ candidate: TransitLineCandidate; tags: Record<string, string> }> = [];
+  const fitted: FittedLine[] = [];
   for (const rel of relations) {
-    const candidate = fitLine(route, rel, tagsOf);
-    if (candidate) fitted.push({ candidate, tags: rel.tags ?? {} });
+    const line = fitLine(route, rel, tagsOf);
+    if (line) fitted.push(line);
   }
-  fitted.sort((a, b) => a.candidate.offTrackMeters - b.candidate.offTrackMeters);
+  fitted.sort((a, b) => a.score - b.score);
 
   // Variants of one line (short runs, night versions) count once
   const seen = new Set<string>();
@@ -441,14 +501,44 @@ export function matchTransitLine(route: TimelineRoute, elements: OverpassElement
   }
 
   if (distinct.length === 0) return { status: 'none', candidates: [] };
-  const best = distinct[0].candidate;
+  const best = distinct[0];
+  const margin = tieMarginMeters(route.mode);
+  // Lines on much the same track stay on offer, even when something else makes one the clear winner
   const close = distinct
-    .filter(({ candidate }) => candidate.offTrackMeters <= best.offTrackMeters + tieMarginMeters(route.mode))
-    .slice(0, MAX_CHOICES)
-    .map(({ candidate }) => candidate);
-  return close.length === 1
-    ? { status: 'matched', candidates: close, chosenOsmId: best.osmId }
-    : { status: 'choose', candidates: close };
+    .filter(({ candidate }) => candidate.offTrackMeters <= best.candidate.offTrackMeters + margin)
+    .slice(0, MAX_CHOICES);
+  const clear = close.every((line) => line === best || line.score > best.score + margin);
+  const candidates = close.map(({ candidate }) => candidate);
+  return clear
+    ? { status: 'matched', candidates, chosenOsmId: best.candidate.osmId }
+    : { status: 'choose', candidates };
+}
+
+/** How near two rides must start and end to be the same trip on another day. */
+const SAME_TRIP_METERS = 350;
+
+function sameTrip(a: TimelineRoute, b: TimelineRoute): boolean {
+  const near = (p: LatLng, q: LatLng) => haversineMeters(p, q) <= SAME_TRIP_METERS;
+  return (
+    a.mode === b.mode &&
+    ((near(a.startCoords, b.startCoords) && near(a.endCoords, b.endCoords)) ||
+      (near(a.startCoords, b.endCoords) && near(a.endCoords, b.startCoords)))
+  );
+}
+
+/** A leg waiting for a choice, settled if the user picked one of its lines for the same trip before. */
+export function reusePick(route: TimelineRoute, others: TimelineRoute[]): TimelineRoute {
+  const match = route.lineMatch;
+  if (match?.status !== 'choose') return route;
+  for (const other of others) {
+    const picked = other.lineMatch;
+    if (other.id === route.id || !picked?.pickedByUser || !sameTrip(route, other)) continue;
+    const line = picked.candidates.find((c) => c.osmId === picked.chosenOsmId)?.line;
+    // The way back is a different OpenStreetMap entry, so go by the line's name
+    const same = match.candidates.find((c) => c.line === line);
+    if (same) return applyLineCandidate(route, match, same.osmId);
+  }
+  return route;
 }
 
 /** The leg redrawn on a chosen line, remembering how it was so it can be put back. */
@@ -495,6 +585,7 @@ export function restoreOriginalLine(route: TimelineRoute): TimelineRoute {
       ...match,
       status: match.candidates.length > 0 ? 'choose' : 'none',
       chosenOsmId: undefined,
+      pickedByUser: undefined,
       original: undefined,
     },
   };

@@ -4,6 +4,7 @@ import type {
   HolidayTrip,
   LatLng,
   ParsedTimelineData,
+  PathPoint,
   SketchbookDay,
   SketchPhoto,
   TimelineRoute,
@@ -14,6 +15,7 @@ import { formatDistance, TRANSPORT_META } from '../utils/transportMeta';
 import { haversineMeters } from '../utils/geo';
 import { collectOffsets, localizePhoto, photoToInstant } from './holidayTime';
 import { findStopForPhoto, Whereabouts } from './photoPlacement';
+import { findStrayPoints } from './timelineCleaner';
 import { toLocalDateKey } from './timelineParser';
 
 export function polylineLengthMeters(points: LatLng[]): number {
@@ -142,7 +144,7 @@ function buildDefaultDayTitle(dayNumber: number, entries: DayEntry[]): string {
   return `Holiday Chapter ${dayNumber}`;
 }
 
-function buildDefaultDaySummary(stats: DayStats): string {
+export function buildDefaultDaySummary(stats: DayStats): string {
   const parts: string[] = [];
   if (stats.stopCount > 0) {
     parts.push(`Visited ${stats.stopCount} ${stats.stopCount === 1 ? 'place' : 'places'}`);
@@ -231,7 +233,7 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
   // 3. Bucket entries & pathPoints by date
   const stopsByDate = new Map<string, TimelineStop[]>();
   const routesByDate = new Map<string, TimelineRoute[]>();
-  const pathByDate = new Map<string, Array<{ lat: number; lng: number; time: string }>>();
+  const pathByDate = new Map<string, PathPoint[]>();
 
   for (const s of filteredStops) {
     const d = toLocalDateKey(s.startTime);
@@ -256,7 +258,16 @@ export function assembleHolidayTrip(options: AssembleTripOptions): HolidayTrip {
   const photoMap: Record<string, SketchPhoto> = {};
   const photosByDate = new Map<string, SketchPhoto[]>();
 
-  const whereabouts = new Whereabouts(filteredStops, filteredRoutes, filteredPathPoints);
+  // A photo must not be placed on a point the phone got wrong
+  const strays = findStrayPoints(
+    [...filteredPathPoints].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)),
+    filteredRoutes
+  );
+  const whereabouts = new Whereabouts(
+    filteredStops,
+    filteredRoutes,
+    filteredPathPoints.filter((p) => !strays.has(p))
+  );
 
   for (const rawPhoto of photos) {
     const p: SketchPhoto = {

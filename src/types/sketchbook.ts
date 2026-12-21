@@ -65,6 +65,24 @@ export interface TimelineRoute {
   note?: string;
   /** Result of looking this leg up against OpenStreetMap's public transport lines */
   lineMatch?: TransitLineMatch;
+  /** How the leg was before GPS cleanup, for undo */
+  beforeCleanup?: Pick<TimelineRoute, 'path' | 'distanceMeters'>;
+  /** The separate legs this one was joined from, for undo */
+  joinedFrom?: TimelineRoute[];
+}
+
+/** A timed GPS point from the Timeline. */
+export interface PathPoint extends LatLng {
+  time: string;
+  /** How far off the phone said it may be, when the export says so */
+  accuracyMeters?: number;
+}
+
+/** What GPS cleanup changed in a trip. */
+export interface CleanupSummary {
+  strayPoints: number;
+  tidiedRides: number;
+  joinedLegs: number;
 }
 
 /** A real public transport line this leg may have been on, cut to the part that was ridden. */
@@ -84,6 +102,10 @@ export interface TransitLineMatch {
   status: 'matched' | 'choose' | 'none';
   candidates: TransitLineCandidate[];
   chosenOsmId?: number;
+  /** The user picked this line, so the same trip on another day can reuse it */
+  pickedByUser?: boolean;
+  /** The user said none of the lines is right, so do not look again by itself */
+  dismissed?: boolean;
   /** The leg as it was before a line was applied, so it can be put back */
   original?: Pick<TimelineRoute, 'path' | 'transitLine' | 'transitColor' | 'transitStops'>;
 }
@@ -134,7 +156,9 @@ export interface SketchbookDay {
   weatherSticker?: WeatherSticker;
   entries: DayEntry[];
   unmatchedPhotoIds: string[];
-  rawPathPoints: Array<{ lat: number; lng: number; time: string }>;
+  rawPathPoints: PathPoint[];
+  /** GPS points removed by cleanup, kept for undo */
+  strayPoints?: PathPoint[];
   stats: DayStats;
 }
 
@@ -149,6 +173,8 @@ export interface HolidayTrip {
   isDemo?: boolean;
   /** Missing on trips saved before times were stored as holiday-local */
   utcOffsets?: UtcOffset[];
+  /** Set while GPS cleanup is applied */
+  cleanup?: CleanupSummary;
   days: SketchbookDay[];
   photos: Record<string, SketchPhoto>;
 }
@@ -165,7 +191,7 @@ export interface AppSettings {
 export interface ParsedTimelineData {
   stops: TimelineStop[];
   routes: TimelineRoute[];
-  pathPoints: Array<{ lat: number; lng: number; time: string }>;
+  pathPoints: PathPoint[];
   detectedFormats: string[];
   utcOffsets: UtcOffset[];
   minDate?: string;
