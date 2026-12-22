@@ -26,7 +26,7 @@ that stop near both ends, so those rides found nothing and kept the GPS line.
 
 ## What is sent
 As before, each ride's ends rounded to about 100 m and a rough box. For a third line, also one or
-two points from the middle of the ride, rounded the same. Approved by Xavier on 2026-12-22.
+two points from the middle of the ride, rounded the same. Approved by the owner on 2026-12-22.
 
 ## Not included
 Bus and train mixed in one recorded ride; four or more lines; rides over 100 km.

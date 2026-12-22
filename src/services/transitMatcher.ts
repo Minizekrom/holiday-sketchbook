@@ -44,12 +44,12 @@ export const OSM_ROUTE_TYPES: Partial<Record<TransportMode, string[]>> = {
 export const SEARCH_RADIUS_METERS = 600;
 
 /** How far the GPS trail may stray from the line's track on average. */
-function maxOffTrackMeters(mode: TransportMode): number {
+export function maxOffTrackMeters(mode: TransportMode): number {
   return mode === 'BUS' || mode === 'TRAM' ? 120 : 260;
 }
 
 /** Lines whose fit is this close to the best are too close to call. */
-function tieMarginMeters(mode: TransportMode): number {
+export function tieMarginMeters(mode: TransportMode): number {
   return mode === 'BUS' || mode === 'TRAM' ? 25 : 60;
 }
 
@@ -87,7 +87,7 @@ function toXY(p: LatLng, refLat: number): XY {
   };
 }
 
-interface Track {
+export interface Track {
   points: LatLng[];
   /** Metres along the track to each point */
   along: number[];
@@ -148,7 +148,7 @@ export function sliceTrack(track: Track, from: number, to: number): LatLng[] {
   return result;
 }
 
-function thinOut(points: LatLng[], maxPoints: number): LatLng[] {
+export function thinOut(points: LatLng[], maxPoints: number): LatLng[] {
   if (points.length <= maxPoints) return points;
   const step = (points.length - 1) / (maxPoints - 1);
   const result: LatLng[] = [];
@@ -217,11 +217,12 @@ function placeName(tags: Record<string, string> | undefined): string | undefined
 }
 
 /** A stop and its platform are usually both listed; keep one of each pair. */
-function mergeStopPairs(stops: LineStop[]): LineStop[] {
-  const result: LineStop[] = [];
+function mergeStopPairs<T extends LineStop>(stops: T[]): T[] {
+  const result: T[] = [];
   for (const s of stops) {
     const prev = result[result.length - 1];
-    if (prev && (prev.name === s.name || haversineMeters(prev.coords, s.coords) < 60)) {
+    const sameName = prev && prev.name === s.name && s.name !== UNNAMED;
+    if (prev && (sameName || haversineMeters(prev.coords, s.coords) < 60)) {
       if (prev.name === UNNAMED && s.name !== UNNAMED) prev.name = s.name;
       continue;
     }
@@ -295,7 +296,7 @@ function nameFit(given: string, candidate: TransitLineCandidate, tags?: Record<s
 }
 
 /** Average distance off the track, leaving out the worst points: one bad GPS fix is not evidence. */
-function typicalOffTrack(offs: number[]): number {
+export function typicalOffTrack(offs: number[]): number {
   const sorted = [...offs].sort((a, b) => a - b);
   const drop = sorted.length >= 3 ? Math.ceil(sorted.length * WORST_SHARE) : 0;
   const kept = sorted.slice(0, sorted.length - drop);
@@ -334,15 +335,23 @@ function doubts(
   return total;
 }
 
-/** Fits one OpenStreetMap line to a leg, or says why it does not fit (null). */
-function fitLine(
-  route: TimelineRoute,
+/** An OpenStreetMap line with its track joined up and its stops placed along it, in travel order. */
+export interface PreparedLine {
+  osmId: number;
+  tags: Record<string, string>;
+  track: Track;
+  /** On a loop line every stop is here twice, once for each time round */
+  stops: Array<LineStop & { along: number; offMeters: number }>;
+  /** Metres once round, for a loop line */
+  lap?: number;
+}
+
+function prepareLine(
   relation: OverpassElement,
   tagsOf: Map<string, Record<string, string>>
-): FittedLine | null {
+): PreparedLine | null {
   const tags = relation.tags ?? {};
   const members = relation.members ?? [];
-  const radius = SEARCH_RADIUS_METERS;
 
   const ways = members
     .filter((m) => m.type === 'way' && !isStopRole(m.role) && m.geometry)
@@ -371,21 +380,63 @@ function fitLine(
 
   // Stops are listed in travel order, so they say which way round the track runs
   if (stops.length >= 2) {
-    const later = isLoop ? stops[1] : stops[stops.length - 1];
-    if (projectOntoTrack(track, stops[0].coords).along > projectOntoTrack(track, later.coords).along) {
+    const along = stops.map((s) => projectOntoTrack(track, s.coords).along);
+    let backwards = along[0] > along[along.length - 1];
+    if (isLoop) {
+      // Any stop may come just before the point where the track starts, so let every step count:
+      // less than half a lap on is forwards
+      const lap = track.along[track.along.length - 1];
+      const forwards = along.filter((m, i) => i > 0 && (m - along[i - 1] + lap) % lap < lap / 2);
+      backwards = forwards.length < (along.length - 1) / 2;
+    }
+    if (backwards) {
       points = [...points].reverse();
       track = makeTrack(points);
     }
   }
 
-  const placed = stops.map((s) => ({ ...s, ...projectOntoTrack(track, s.coords) }));
-  const onTrack = placed.filter((s) => s.offMeters < radius);
-  if (isLoop) {
-    // Go round twice, so getting off after the loop's start comes after getting on
-    const lap = track.along[track.along.length - 1];
-    onTrack.push(...onTrack.map((s) => ({ ...s, along: s.along + lap })));
-    track = makeTrack([...points, ...points.slice(1)]);
+  // Some lines list all their stops first and then all their platforms, so sort and pair them again
+  const placed = mergeStopPairs(
+    stops
+      .map((s) => ({ ...s, ...projectOntoTrack(track, s.coords) }))
+      .filter((s) => s.offMeters < SEARCH_RADIUS_METERS)
+      .sort((a, b) => a.along - b.along)
+  );
+  if (!isLoop) return { osmId: relation.id, tags, track, stops: placed };
+  // Go round twice, so getting off after the loop's start comes after getting on
+  const lap = track.along[track.along.length - 1];
+  return {
+    osmId: relation.id,
+    tags,
+    track: makeTrack([...points, ...points.slice(1)]),
+    stops: [...placed, ...placed.map((s) => ({ ...s, along: s.along + lap }))],
+    lap,
+  };
+}
+
+/** The lines in an Overpass answer that a ride of this kind can have been on. */
+export function prepareLines(mode: TransportMode, elements: OverpassElement[]): PreparedLine[] {
+  const tagsOf = new Map<string, Record<string, string>>();
+  for (const el of elements) {
+    if (el.type !== 'relation' && el.tags) tagsOf.set(`${el.type}/${el.id}`, el.tags);
   }
+  const wanted = new Set(OSM_ROUTE_TYPES[mode] ?? []);
+  return elements
+    .filter((el) => el.type === 'relation' && el.tags?.type === 'route' && wanted.has(el.tags.route ?? ''))
+    .map((el) => prepareLine(el, tagsOf))
+    .filter((line): line is PreparedLine => line !== null);
+}
+
+/** How far the ride's ends may be from the stops used. */
+export interface Reach {
+  start: number;
+  end: number;
+}
+const USUAL_REACH: Reach = { start: SEARCH_RADIUS_METERS, end: SEARCH_RADIUS_METERS };
+
+/** Fits one line to a leg, or says it does not fit (null). */
+function fitLine(route: TimelineRoute, line: PreparedLine, reach: Reach): FittedLine | null {
+  const { tags, track, stops: onTrack } = line;
 
   // Board at the stop nearest the start and get off at the one nearest the end, in travel order
   let board: { along: number; gap: number; index: number } | null = null;
@@ -393,11 +444,11 @@ function fitLine(
   let bestGap = Infinity;
   for (let i = 0; i < onTrack.length; i++) {
     const gapStart = haversineMeters(route.startCoords, onTrack[i].coords);
-    if (gapStart > radius) continue;
+    if (gapStart > reach.start) continue;
     for (let j = i + 1; j < onTrack.length; j++) {
       if (onTrack[j].along <= onTrack[i].along) continue;
       const gapEnd = haversineMeters(route.endCoords, onTrack[j].coords);
-      if (gapEnd > radius) continue;
+      if (gapEnd > reach.end) continue;
       if (gapStart + gapEnd < bestGap) {
         bestGap = gapStart + gapEnd;
         board = { along: onTrack[i].along, gap: gapStart, index: i };
@@ -411,7 +462,7 @@ function fitLine(
     if (onTrack.length >= 2) return null;
     const s = projectOntoTrack(track, route.startCoords);
     const e = projectOntoTrack(track, route.endCoords);
-    if (s.offMeters > radius || e.offMeters > radius || e.along <= s.along) return null;
+    if (s.offMeters > reach.start || e.offMeters > reach.end || e.along <= s.along) return null;
     board = { along: s.along, gap: s.offMeters, index: -1 };
     alight = { along: e.along, gap: e.offMeters, index: -1 };
   }
@@ -441,7 +492,7 @@ function fitLine(
 
   return {
     candidate: {
-      osmId: relation.id,
+      osmId: line.osmId,
       line: lineLabel(tags),
       color: lineColor(tags),
       operator:
@@ -453,26 +504,25 @@ function fitLine(
     tags,
     score:
       offTrackMeters +
-      doubts(route, tags.route ?? '', board.gap + alight.gap, riddenLength, straight),
+      doubts(route, tags.route ?? '', board.gap + alight.gap, riddenLength, straight) +
+      // Nothing says that a line mapped without stops can be boarded here
+      (board.index < 0 ? tieMarginMeters(route.mode) * 0.4 : 0),
   };
 }
 
 /** Picks the line (or the few lines too close to call) for a leg from Overpass results. */
 export function matchTransitLine(route: TimelineRoute, elements: OverpassElement[]): TransitLineMatch {
-  const tagsOf = new Map<string, Record<string, string>>();
-  for (const el of elements) {
-    if (el.type !== 'relation' && el.tags) tagsOf.set(`${el.type}/${el.id}`, el.tags);
-  }
-  const wanted = new Set(OSM_ROUTE_TYPES[route.mode] ?? []);
-  const relations = elements.filter(
-    (el) => el.type === 'relation' && el.tags?.type === 'route' && wanted.has(el.tags.route ?? '')
-  );
+  return matchPreparedLines(route, prepareLines(route.mode, elements));
+}
 
-  const fitted: FittedLine[] = [];
-  for (const rel of relations) {
-    const line = fitLine(route, rel, tagsOf);
-    if (line) fitted.push(line);
-  }
+export function matchPreparedLines(
+  route: TimelineRoute,
+  lines: PreparedLine[],
+  reach = USUAL_REACH
+): TransitLineMatch {
+  const fitted = lines
+    .map((line) => fitLine(route, line, reach))
+    .filter((line): line is FittedLine => line !== null);
   fitted.sort((a, b) => a.score - b.score);
 
   // Variants of one line (short runs, night versions) count once
@@ -517,7 +567,7 @@ export function matchTransitLine(route: TimelineRoute, elements: OverpassElement
 /** How near two rides must start and end to be the same trip on another day. */
 const SAME_TRIP_METERS = 350;
 
-function sameTrip(a: TimelineRoute, b: TimelineRoute): boolean {
+export function sameTrip(a: TimelineRoute, b: TimelineRoute): boolean {
   const near = (p: LatLng, q: LatLng) => haversineMeters(p, q) <= SAME_TRIP_METERS;
   return (
     a.mode === b.mode &&

@@ -118,10 +118,12 @@ export function PrintSketchbookView({ trip, photoUrls, distanceUnit }: PrintSket
                     style={{ '--track': trackColor(color) } as CSSProperties}
                     className={`ride print-avoid-break pb-5 text-[13px] ${isOnFoot(r.mode) ? 'on-foot' : ''}`}
                   >
+                    {r.change?.at && <p className="change mb-1 font-semibold">{r.change.at}</p>}
                     <p className="text-[15px] font-bold" style={{ color: readableColor(color) }}>
                       {r.transitLine || meta.label}
                     </p>
                     <p className="text-muted">
+                      {r.change && 'About '}
                       {formatDuration(r.durationMinutes)}, {formatDistance(r.distanceMeters, distanceUnit)}
                       {r.transitStops && r.transitStops.length >= 2 &&
                         `, ${r.transitStops.map((ts) => ts.name).join(', ')}`}

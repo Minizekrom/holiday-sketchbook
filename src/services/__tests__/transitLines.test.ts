@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LatLng, TimelineRoute, TransitLineMatch } from '../../types/sketchbook';
+import type { HolidayTrip, LatLng, TimelineRoute, TransitLineMatch } from '../../types/sketchbook';
 
 type Lines = typeof import('../transitLines');
 let lines: Lines;
@@ -159,5 +159,83 @@ describe('lookUpLines', () => {
     const { results, failed } = await run(rides(7), stop.signal);
     expect(results.size).toBe(0);
     expect(failed).toBe(0);
+  });
+});
+
+describe('lookUpChanges', () => {
+  const none = { status: 'none' as const, candidates: [] };
+  /** East along latitude 35, then north, then east again */
+  const path = [at(35, 135), at(35, 135.01), at(35.01, 135.02), at(35.014, 135.02), at(35.02, 135.03), at(35.02, 135.04)];
+  const trip3 = (id: string) => ride(id, path[0], path[path.length - 1], { mode: 'SUBWAY', path, lineMatch: none });
+  const trip2 = (id: string) => ride(id, path[0], at(35.02, 135.02), { mode: 'SUBWAY', path: [...path.slice(0, 4), at(35.02, 135.02)], lineMatch: none });
+
+  const relation = (id: number, name: string, points: LatLng[]) => ({
+    type: 'relation',
+    id,
+    tags: { type: 'route', route: 'subway', name },
+    members: [
+      ...points.map((p, i) => ({ type: 'node', ref: id * 10 + i, role: 'stop', lat: p.lat, lon: p.lng })),
+      { type: 'way', ref: id * 10 + 9, role: '', geometry: points.map((p) => ({ lat: p.lat, lon: p.lng })) },
+    ],
+  });
+  const A = relation(1, 'A Line', [at(35, 135), at(35, 135.01), at(35, 135.02), at(35, 135.03)]);
+  const B = relation(2, 'B Line', [at(35, 135.02), at(35.01, 135.02), at(35.02, 135.02)]);
+  const C = relation(3, 'C Line', [at(35.02, 135.02), at(35.02, 135.03), at(35.02, 135.04)]);
+  const answer = (...elements: unknown[]) =>
+    new Response(JSON.stringify({ elements: [...elements, { type: 'count', id: 0, tags: { total: '1' } }] }));
+
+  async function runChanges(rides: TimelineRoute[]) {
+    const results = new Map<string, TransitLineMatch>();
+    const going = lines.lookUpChanges(
+      rides.map((r) => ({ dayIndex: 0, routeId: r.id })),
+      (l) => rides.find((r) => r.id === l.routeId),
+      (l, m) => results.set(l.routeId, m)
+    );
+    await vi.runAllTimersAsync();
+    return { ...(await going), results };
+  }
+
+  it('asks once for two lines, also for the same trip on another day', async () => {
+    const fetch = vi.fn(async (_: string, _init?: RequestInit) => answer(A, B));
+    vi.stubGlobal('fetch', fetch);
+    const { results, failed } = await runChanges([trip2('mon'), trip2('tue')]);
+    expect(failed).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(results.get('mon')?.status).toBe('matched');
+    expect(results.get('tue')?.ways?.[0].parts).toHaveLength(2);
+  });
+
+  it('asks again near the middle for a third line, sending only rounded points', async () => {
+    const questions: string[] = [];
+    vi.stubGlobal('fetch', async (_: string, init?: RequestInit) => {
+      questions.push(questionOf(init));
+      return questions.length === 1 ? answer(A, C) : answer(B);
+    });
+    const { results } = await runChanges([trip3('r')]);
+    expect(results.get('r')?.ways?.[0].parts).toHaveLength(3);
+    expect(questions).toHaveLength(2);
+    for (const [, lat, lng] of questions[1].matchAll(/around:\d+,([\d.]+),([\d.]+)/g)) {
+      expect([lat, lng].every((n) => n.split('.')[1].length === 3)).toBe(true);
+    }
+    expect(new Set([...questions[1].matchAll(/around:\d+,([\d.,]+)/g)].map((m) => m[1])).size).toBeLessThanOrEqual(2);
+  });
+
+  it('says a ride has no changes only when the servers answered', async () => {
+    vi.stubGlobal('fetch', async () => answer());
+    const quiet = ride('r', path[0], at(35.02, 135.02), { mode: 'SUBWAY', lineMatch: none });
+    expect((await runChanges([quiet])).results.get('r')).toEqual({ ...none, changesChecked: true });
+
+    vi.resetModules();
+    lines = await import('../transitLines');
+    vi.stubGlobal('fetch', async () => new Response('busy', { status: 504 }));
+    const { results, failed } = await runChanges([trip2('r')]);
+    expect(failed).toBe(1);
+    expect(results.size).toBe(0);
+  });
+
+  it('counts rides that fit no single line as waiting, until they are checked', () => {
+    const day = (route: TimelineRoute) => ({ days: [{ entries: [{ kind: 'route', route }] }] }) as unknown as HolidayTrip;
+    expect(lines.ridesNeedingChanges(day(trip2('r')))).toHaveLength(1);
+    expect(lines.ridesNeedingChanges(day({ ...trip2('r'), lineMatch: { ...none, changesChecked: true } }))).toHaveLength(0);
   });
 });

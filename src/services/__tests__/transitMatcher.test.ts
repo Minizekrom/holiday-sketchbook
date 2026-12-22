@@ -212,6 +212,17 @@ describe('matchTransitLine', () => {
   });
 });
 
+describe('lines mapped without stops', () => {
+  it('come after a line on the same track that is known to stop there', () => {
+    const elements = [
+      ...line({ route: 'bus', ref: 'X1' }, [wayAlong(135.0, 135.03)], []),
+      ...line({ route: 'bus', ref: '12' }, [wayAlong(135.0, 135.03)], STOPS),
+    ];
+    const match = matchTransitLine(busLeg({ startCoords: at(135.0052), endCoords: at(135.0198) }), elements);
+    expect(match.candidates.map((c) => c.line)).toEqual(['Bus 12', 'Bus X1']);
+  });
+});
+
 describe('loop lines', () => {
   it('follows a loop line past the point where it starts and ends', () => {
     // A square loop: east along 35.000, north, west along 35.010, south back to the start

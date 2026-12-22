@@ -21,7 +21,14 @@ import {
 } from './services/storage';
 import { createDemoTrip } from './data/demoTrip';
 import { geocodeUnnamedStopsInTrip } from './services/geocoder';
-import { legsNeedingLookup, lookUpLines, type LegRef } from './services/transitLines';
+import {
+  legsNeedingLookup,
+  lookUpChanges,
+  lookUpLines,
+  ridesNeedingChanges,
+  type LegRef,
+} from './services/transitLines';
+import { chooseWay, putBackRide, recordWays } from './services/changeOfLine';
 import { recordLineMatch, reusePick } from './services/transitMatcher';
 import { cleanTrip, findSplitRides, joinSplitRide, undoCleanup } from './services/tripCleanup';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
@@ -136,7 +143,7 @@ export function App() {
     currentName?: string;
   }>({ active: false, done: 0, total: 0 });
   const geocodeAbortRef = useRef<AbortController | null>(null);
-  const [lineStatus, setLineStatus] = useState({ active: false, done: 0, total: 0 });
+  const [lineStatus, setLineStatus] = useState({ active: false, changes: false, done: 0, total: 0 });
   const lineAbortRef = useRef<AbortController | null>(null);
   // Both rewrite the trip, so only one runs at a time
   const lookupBusy = geocodeStatus.active || lineStatus.active;
@@ -197,7 +204,10 @@ export function App() {
   );
 
   const pendingLineCount = useMemo(
-    () => (activeTrip ? legsNeedingLookup(activeTrip).length : 0),
+    () =>
+      activeTrip
+        ? legsNeedingLookup(activeTrip).length + ridesNeedingChanges(activeTrip).length
+        : 0,
     [activeTrip]
   );
 
@@ -322,14 +332,25 @@ export function App() {
       const legs: LegRef[] = routeIds
         ? routeIds.map((routeId) => ({ dayIndex: -1, routeId }))
         : legsNeedingLookup(trip);
-      if (legs.length === 0) return;
+      // Rides that fit no single line may have had a change of line
+      const ridesToSplit = () => {
+        const now = current();
+        const rides = now ? ridesNeedingChanges(now) : [];
+        return routeIds ? rides.filter((ride) => routeIds.includes(ride.routeId)) : rides;
+      };
+      const total = new Set([...legs, ...ridesToSplit()].map((ride) => ride.routeId)).size;
+      if (total === 0) return;
 
       const controller = new AbortController();
       lineAbortRef.current = controller;
-      setLineStatus({ active: true, done: 0, total: legs.length });
+      const showProgress = (changes: boolean) => (done: number, count: number) =>
+        setLineStatus({ active: true, changes, done, total: count });
+      showProgress(false)(0, legs.length);
       let found = 0;
+      let usedSeveralLines = false;
+      let needsAnswer = false;
       try {
-        const { failed } = await lookUpLines(
+        let { failed } = await lookUpLines(
           legs,
           (leg) => findRoute(current(), leg.routeId),
           (leg, match) => {
@@ -338,7 +359,7 @@ export function App() {
               mapRoute(t, leg.routeId, (r) => reusePick(recordLineMatch(r, match), allRoutes(t)))
             );
           },
-          (done, total) => setLineStatus({ active: true, done, total }),
+          showProgress(false),
           controller.signal,
           Boolean(routeIds)
         );
@@ -349,15 +370,36 @@ export function App() {
         const now = current();
         const splits = now && !routeIds && failed === 0 ? findSplitRides(now) : [];
         if (splits.length > 0) {
-          setLineStatus({ active: true, done: 0, total: splits.length });
+          showProgress(false)(0, splits.length);
           await lookUpLines(
             splits.map((split) => ({ dayIndex: -1, routeId: split.firstId, split })),
             (leg) => leg.split.joined,
             (leg, match) => updateTripById(tripId, (t) => joinSplitRide(t, leg.split, match)),
-            (done, total) => setLineStatus({ active: true, done, total }),
+            showProgress(false),
             controller.signal
           );
           if (controller.signal.aborted) return;
+          await settle();
+        }
+
+        // When every server just failed, asking bigger questions would only take minutes more
+        const rides = legs.length > 0 && failed === legs.length ? [] : ridesToSplit();
+        if (rides.length > 0) {
+          showProgress(true)(0, rides.length);
+          const changes = await lookUpChanges(
+            rides,
+            (ride) => findRoute(current(), ride.routeId),
+            (ride, match) => {
+              if (match.status !== 'none') found++;
+              usedSeveralLines = match.status === 'matched';
+              needsAnswer = match.status === 'choose';
+              updateTripById(tripId, (t) => recordWays(t, ride.routeId, match));
+            },
+            showProgress(true),
+            controller.signal
+          );
+          if (controller.signal.aborted) return;
+          failed += changes.failed;
         }
 
         if (failed > 0) {
@@ -366,12 +408,20 @@ export function App() {
             'error'
           );
         } else if (routeIds) {
-          notify(found > 0 ? 'Found the line for this ride.' : 'No line on OpenStreetMap fits this ride.');
+          notify(
+            usedSeveralLines
+              ? 'Found the lines for this ride. You changed on the way.'
+              : needsAnswer
+                ? 'This ride had a change of line. Pick the way you went.'
+                : found > 0
+                  ? 'Found the line for this ride.'
+                  : 'No line on OpenStreetMap fits this ride.'
+          );
         } else {
-          notify(`Matched ${found} of ${legs.length} rides to real lines.`);
+          notify(`Matched ${found} of ${total} rides to real lines.`);
         }
       } finally {
-        setLineStatus({ active: false, done: 0, total: 0 });
+        setLineStatus({ active: false, changes: false, done: 0, total: 0 });
         lineAbortRef.current = null;
       }
     },
@@ -739,7 +789,11 @@ export function App() {
         geocodeStatus.currentName ? `: ${geocodeStatus.currentName}` : ''
       }`
     : lineStatus.active
-      ? `Matching rides to real bus and train lines on OpenStreetMap, ${lineStatus.done} of ${lineStatus.total}`
+      ? `${
+          lineStatus.changes
+            ? 'Looking for rides with a change of line'
+            : 'Matching rides to real bus and train lines'
+        } on OpenStreetMap, ${lineStatus.done} of ${lineStatus.total}`
       : null;
 
   const actions: Array<{ label: string; run: () => void; disabled?: boolean; title?: string }> = [
@@ -911,6 +965,8 @@ export function App() {
               pendingLineCount={pendingLineCount}
               onMatchLines={() => void runLineLookup(activeTrip.id)}
               onFindLine={(routeId) => void runLineLookup(activeTrip.id, [routeId])}
+              onChooseWay={(rideId, wayId) => updateActiveTrip((t) => chooseWay(t, rideId, wayId))}
+              onPutBackRide={(rideId) => updateActiveTrip((t) => putBackRide(t, rideId))}
               onUpdateDay={(patch) => handleUpdateDay(activeView as number, patch)}
               onUpdateStop={(stopId, patch) =>
                 handleUpdateStop(activeView as number, stopId, patch)

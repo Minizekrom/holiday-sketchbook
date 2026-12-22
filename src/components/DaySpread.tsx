@@ -32,6 +32,10 @@ interface DaySpreadProps {
   onNext: () => void;
   onMatchLines: () => void;
   onFindLine: (routeId: string) => void;
+  /** Splits a ride with a change of line the way the user says it went */
+  onChooseWay: (rideId: string, wayId: string) => void;
+  /** Puts a ride split at a change of line back as it was recorded */
+  onPutBackRide: (rideId: string) => void;
   onUpdateDay: (patch: Partial<SketchbookDay>) => void;
   onUpdateStop: (stopId: string, patch: Partial<TimelineStop>) => void;
   onUpdateRoute: (routeId: string, patch: Partial<TimelineRoute>) => void;
@@ -57,6 +61,8 @@ export function DaySpread({
   onNext,
   onMatchLines,
   onFindLine,
+  onChooseWay,
+  onPutBackRide,
   onUpdateDay,
   onUpdateStop,
   onUpdateRoute,
@@ -86,6 +92,8 @@ export function DaySpread({
   const updateStop = useStableCallback(onUpdateStop);
   const updateRoute = useStableCallback(onUpdateRoute);
   const findLine = useStableCallback(onFindLine);
+  const pickWay = useStableCallback(onChooseWay);
+  const putBack = useStableCallback(onPutBackRide);
 
   const dayStops = useMemo(
     () =>
@@ -259,7 +267,8 @@ export function DaySpread({
 
               return (
                 <TransitLegCard
-                  key={entry.route.id}
+                  // A ride keeps its id when it is split, but its card starts afresh
+                  key={`${entry.route.id}|${entry.route.change?.whole?.lineMatch?.chosenWay ?? ''}`}
                   route={entry.route}
                   distanceUnit={distanceUnit}
                   isSelected={selectedEntryId === entry.route.id}
@@ -267,6 +276,8 @@ export function DaySpread({
                   onUpdateRoute={updateRoute}
                   lookupBusy={lookupBusy}
                   onFindLine={findLine}
+                  onChooseWay={pickWay}
+                  onPutBackRide={putBack}
                 />
               );
             })

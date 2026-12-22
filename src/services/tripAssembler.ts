@@ -166,6 +166,14 @@ export function buildDefaultDaySummary(stats: DayStats): string {
   return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
 }
 
+/** The day with new entries, keeping its totals and automatic summary up to date. */
+export function withEntries(day: SketchbookDay, entries: DayEntry[]): SketchbookDay {
+  const next = { ...day, entries };
+  next.stats = recomputeDayStats(next);
+  if (day.summary === buildDefaultDaySummary(day.stats)) next.summary = buildDefaultDaySummary(next.stats);
+  return next;
+}
+
 export interface AssembleTripOptions {
   title: string;
   subtitle?: string;

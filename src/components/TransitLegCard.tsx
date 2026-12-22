@@ -1,5 +1,6 @@
 import { memo, useState, type CSSProperties } from 'react';
-import type { TimelineRoute, TransitLineMatch } from '../types/sketchbook';
+import type { TimelineRoute, TransitLineMatch, TransitWay } from '../types/sketchbook';
+import { mainLine } from '../services/changeOfLine';
 import { applyLineCandidate, restoreOriginalLine } from '../services/transitMatcher';
 import {
   formatDistance,
@@ -13,6 +14,52 @@ import { isOnFoot } from '../utils/track';
 /** What a ride keeps when the user turns the lines down, so it is not looked up again by itself. */
 const NOT_ON_A_LINE: TransitLineMatch = { status: 'none', candidates: [], dismissed: true };
 
+/** Lets the user say which way a ride with a change of line went. */
+function WayChoice({
+  ways,
+  chosen,
+  fallbackColor,
+  onChoose,
+}: {
+  ways: TransitWay[];
+  chosen?: string;
+  fallbackColor: string;
+  onChoose: (wayId: string) => void;
+}) {
+  return (
+    <ul className="space-y-2">
+      {ways.map((way) => (
+        <li key={way.id}>
+          <button
+            type="button"
+            aria-pressed={way.id === chosen}
+            onClick={() => onChoose(way.id)}
+            className={`w-full max-w-sm rounded border px-3 pt-2 pb-1.5 text-left hover:bg-wash ${
+              way.id === chosen ? 'border-ink' : 'border-line'
+            }`}
+          >
+            {way.parts.map((part) => {
+              const line = mainLine(part);
+              return (
+                <span key={part.id} className="block">
+                  {part.change?.at && <span className="block pl-6 text-muted">{part.change.at}</span>}
+                  <span className="flex items-center gap-2 font-semibold">
+                    <span
+                      className="inline-block h-1.5 w-4 shrink-0"
+                      style={{ backgroundColor: trackColor(line.color || fallbackColor) }}
+                    />
+                    {line.line}
+                  </span>
+                </span>
+              );
+            })}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 interface TransitLegCardProps {
   route: TimelineRoute;
   distanceUnit: 'km' | 'mi';
@@ -22,6 +69,8 @@ interface TransitLegCardProps {
   /** Stop naming or line matching is running */
   lookupBusy: boolean;
   onFindLine: (routeId: string) => void;
+  onChooseWay: (rideId: string, wayId: string) => void;
+  onPutBackRide: (rideId: string) => void;
 }
 
 export const TransitLegCard = memo(function TransitLegCard({
@@ -32,6 +81,8 @@ export const TransitLegCard = memo(function TransitLegCard({
   onUpdateRoute,
   lookupBusy,
   onFindLine,
+  onChooseWay,
+  onPutBackRide,
 }: TransitLegCardProps) {
   const meta = TRANSPORT_META[route.mode];
   const color = route.transitColor || meta.color;
@@ -52,8 +103,17 @@ export const TransitLegCard = memo(function TransitLegCard({
       onUpdateRoute(route.id, applyLineCandidate(route, picked, osmId));
     }
   };
+
+  // A ride with a change of line is several cards; its first one speaks for the whole ride
+  const { change } = route;
+  const isFirstPart = change?.part === 0;
+  const waysToAsk = match?.status === 'choose' ? match.ways : undefined;
+  const otherWays = change?.whole?.lineMatch;
+  const [waysOpen, setWaysOpen] = useState(false);
+
   const backToGpsLine = () => {
-    onUpdateRoute(route.id, { ...restoreOriginalLine(route), lineMatch: NOT_ON_A_LINE });
+    if (change) onPutBackRide(change.rideId);
+    else onUpdateRoute(route.id, { ...restoreOriginalLine(route), lineMatch: NOT_ON_A_LINE });
   };
 
   const commitLine = () => {
@@ -69,6 +129,7 @@ export const TransitLegCard = memo(function TransitLegCard({
       style={{ '--track': trackColor(color) } as CSSProperties}
       className={`ride pt-1 pr-1 pb-7 ${isOnFoot(route.mode) ? 'on-foot' : ''}`}
     >
+      {change?.at && <p className="change mb-3 font-semibold">{change.at}</p>}
       {editingLine ? (
         <input
           type="text"
@@ -107,6 +168,8 @@ export const TransitLegCard = memo(function TransitLegCard({
           {stations.length >= 2
             ? `${stations[0].name} to ${stations[stations.length - 1].name}, `
             : route.transitLine && `${meta.label}, `}
+          {/* When a change was made is worked out, not recorded */}
+          {change && 'about '}
           {formatDuration(route.durationMinutes)}, {formatDistance(route.distanceMeters, distanceUnit)}
         </span>
         {meta.isPublicTransit && !editingLine && (
@@ -139,7 +202,7 @@ export const TransitLegCard = memo(function TransitLegCard({
       </p>
 
       {/* Real lines from OpenStreetMap: pick one, switch, or go back to the GPS line */}
-      {(choosing || onRealTrack) && match && (
+      {(choosing || (onRealTrack && (!change || isFirstPart || match.candidates.length > 1))) && match && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
           {choosing && <span className="w-full font-semibold">Which line was it?</span>}
           {(choosing || match.candidates.length > 1) &&
@@ -167,12 +230,12 @@ export const TransitLegCard = memo(function TransitLegCard({
           {choosing ? (
             <button
               type="button"
-              onClick={() => onUpdateRoute(route.id, { lineMatch: NOT_ON_A_LINE })}
+              onClick={backToGpsLine}
               className="link"
             >
               None of these
             </button>
-          ) : (
+          ) : (!change || isFirstPart) && (
             <button
               type="button"
               onClick={backToGpsLine}
@@ -182,6 +245,41 @@ export const TransitLegCard = memo(function TransitLegCard({
               Use my GPS line
             </button>
           )}
+          {isFirstPart && otherWays?.ways && otherWays.ways.length > 1 && (
+            <button
+              type="button"
+              aria-expanded={waysOpen}
+              onClick={() => setWaysOpen((v) => !v)}
+              className="link"
+            >
+              {waysOpen ? 'Hide other ways' : 'Went another way?'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* No single line fits: say which lines it was, with the change between them */}
+      {waysToAsk && (
+        <div className="mt-2 text-sm">
+          <p className="mb-2 font-semibold">Which way did you go?</p>
+          <WayChoice
+            ways={waysToAsk}
+            fallbackColor={meta.color}
+            onChoose={(wayId) => onChooseWay(route.id, wayId)}
+          />
+          <button type="button" onClick={backToGpsLine} className="link mt-2">
+            None of these
+          </button>
+        </div>
+      )}
+      {waysOpen && change && otherWays?.ways && (
+        <div className="mt-2 text-sm">
+          <WayChoice
+            ways={otherWays.ways}
+            chosen={otherWays.chosenWay}
+            fallbackColor={meta.color}
+            onChoose={(wayId) => onChooseWay(change.rideId, wayId)}
+          />
         </div>
       )}
 

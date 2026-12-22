@@ -69,6 +69,27 @@ export interface TimelineRoute {
   beforeCleanup?: Pick<TimelineRoute, 'path' | 'distanceMeters'>;
   /** The separate legs this one was joined from, for undo */
   joinedFrom?: TimelineRoute[];
+  /** Set when this is one part of a recorded ride that used more than one line */
+  change?: RideChange;
+}
+
+/** Where a part belongs in the ride it was split from. */
+export interface RideChange {
+  /** Id of the whole ride, which its first part has too */
+  rideId: string;
+  /** 0 for the first part */
+  part: number;
+  /** Where the traveller changed to this line, e.g. "Change at Karasuma Oike" */
+  at?: string;
+  /** The ride as it was recorded, kept on the first part so it can be put back */
+  whole?: TimelineRoute;
+}
+
+/** One way a ride may have gone, using several lines. */
+export interface TransitWay {
+  id: string;
+  /** The parts, each with its own lines looked up but not drawn on them yet */
+  parts: TimelineRoute[];
 }
 
 /** A timed GPS point from the Timeline. */
@@ -106,6 +127,11 @@ export interface TransitLineMatch {
   pickedByUser?: boolean;
   /** The user said none of the lines is right, so do not look again by itself */
   dismissed?: boolean;
+  /** Ways to make this ride with a change of line, when no single line fits */
+  ways?: TransitWay[];
+  chosenWay?: string;
+  /** Changes of line have been looked for */
+  changesChecked?: boolean;
   /** The leg as it was before a line was applied, so it can be put back */
   original?: Pick<TimelineRoute, 'path' | 'transitLine' | 'transitColor' | 'transitStops'>;
 }

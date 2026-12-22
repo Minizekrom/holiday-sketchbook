@@ -3,7 +3,6 @@ import type {
   HolidayTrip,
   LatLng,
   PathPoint,
-  SketchbookDay,
   TimelineRoute,
   TransitLineMatch,
 } from '../types/sketchbook';
@@ -11,10 +10,9 @@ import { haversineMeters } from '../utils/geo';
 import { findStrayPoints, findWalkingEnds, pointsDuring, PUBLIC_TRANSPORT } from './timelineCleaner';
 import { recordLineMatch } from './transitMatcher';
 import {
-  buildDefaultDaySummary,
   downsamplePath,
   polylineLengthMeters,
-  recomputeDayStats,
+  withEntries,
 } from './tripAssembler';
 
 /** GPS cleanup for a whole trip. Everything it changes is kept in the trip, so it can be undone. */
@@ -30,14 +28,6 @@ const JOINABLE = new Set(['WALKING', 'CYCLING', 'CAR']);
 
 const ms = (time: string) => new Date(time).getTime();
 const place = (p: LatLng) => `${p.lat},${p.lng}`;
-
-/** The day with new entries, keeping its totals and automatic summary up to date. */
-function withEntries(day: SketchbookDay, entries: DayEntry[]): SketchbookDay {
-  const next = { ...day, entries };
-  next.stats = recomputeDayStats(next);
-  if (day.summary === buildDefaultDaySummary(day.stats)) next.summary = buildDefaultDaySummary(next.stats);
-  return next;
-}
 
 /** The leg's own GPS line, even while it is drawn on a real line's track. */
 const gpsPath = (route: TimelineRoute) => route.lineMatch?.original?.path ?? route.path;
@@ -149,6 +139,14 @@ export function cleanTrip(trip: HolidayTrip): HolidayTrip {
   const days = trip.days.map((day) => {
     const tidied = day.entries.map((e): DayEntry => {
       if (e.kind !== 'route') return e;
+      if (e.route.change) {
+        // Its parts are drawn on real lines; the GPS is in the ride they were split from
+        const { whole } = e.route.change;
+        const cleaned = whole && cleanRoute(whole, points, strays);
+        if (cleaned === whole) return e;
+        cleanup.tidiedRides++;
+        return { kind: 'route', route: { ...e.route, change: { ...e.route.change, whole: cleaned } } };
+      }
       const route = cleanRoute(e.route, points, strays);
       if (route !== e.route) cleanup.tidiedRides++;
       return { kind: 'route', route: lookAgain(route) };
@@ -168,6 +166,11 @@ export function cleanTrip(trip: HolidayTrip): HolidayTrip {
 }
 
 function undoRoute(route: TimelineRoute): TimelineRoute[] {
+  const whole = route.change?.whole;
+  if (whole) {
+    const [before] = undoRoute(whole);
+    return [{ ...route, change: { ...route.change!, whole: before } }];
+  }
   if (route.joinedFrom) {
     const parts = route.joinedFrom.flatMap(undoRoute);
     const partNotes = route.joinedFrom.map((p) => p.note).filter(Boolean).join('\n');
@@ -190,9 +193,19 @@ export function undoCleanup(trip: HolidayTrip): HolidayTrip {
     ...rest,
     days: trip.days.map((day) => {
       const { strayPoints, ...restDay } = day;
-      const entries = day.entries.flatMap((e): DayEntry[] =>
-        e.kind === 'route' ? undoRoute(e.route).map((route) => ({ kind: 'route', route })) : [e]
+      // A ride joined by cleanup and then split at a change goes back to the legs it was joined from
+      const joined = new Map(
+        day.entries.flatMap((e) => {
+          const whole = e.kind === 'route' ? e.route.change?.whole : undefined;
+          return whole?.joinedFrom ? [[whole.id, whole] as const] : [];
+        })
       );
+      const entries = day.entries.flatMap((e): DayEntry[] => {
+        if (e.kind !== 'route') return [e];
+        const whole = joined.get(e.route.change?.rideId ?? '');
+        if (whole && e.route.change!.part > 0) return [];
+        return undoRoute(whole ?? e.route).map((route) => ({ kind: 'route', route }));
+      });
       return {
         ...withEntries(restDay, entries),
         rawPathPoints: strayPoints
@@ -222,7 +235,7 @@ export function findSplitRides(trip: HolidayTrip): SplitRide[] {
       const b = day.entries[i];
       if (a.kind !== 'route' || b.kind !== 'route' || !PUBLIC_TRANSPORT.has(a.route.mode)) continue;
       const [first, second] = [a.route, b.route];
-      if (!follows(first, second, MAX_RIDE_GAP_METERS)) continue;
+      if (first.change || second.change || !follows(first, second, MAX_RIDE_GAP_METERS)) continue;
       const matches = [first.lineMatch, second.lineMatch];
       if (matches.some((m) => !m || m.dismissed || m.pickedByUser)) continue;
       if (first.transitLine !== second.transitLine && first.transitLine && second.transitLine) continue;

@@ -227,3 +227,51 @@ describe('rides cut in two', () => {
     expect(findSplitRides(trip(halves()))).toEqual([]);
   });
 });
+
+describe('rides split at a change of line', () => {
+  /** The bus ride as one recorded ride, split in two */
+  function splitBus(points: PathPoint[], extra: Partial<TimelineRoute> = {}) {
+    const whole = leg('bus', 'BUS', pt(0, 135), pt(9, 135.054), {
+      path: [pt(0, 135), ...points, pt(9, 135.054)].map(({ lat, lng }) => ({ lat, lng })),
+      ...extra,
+    });
+    const first = leg('bus', 'BUS', pt(0, 135), pt(4, 135.024), {
+      transitLine: 'Bus 1',
+      change: { rideId: 'bus', part: 0, whole },
+    });
+    const second = leg('bus~2', 'BUS', pt(4, 135.024), pt(9, 135.054), {
+      transitLine: 'Bus 2',
+      change: { rideId: 'bus', part: 1, at: 'Change at Market' },
+    });
+    return { whole, first, second };
+  }
+  const bad = pt(4, 135.024, LAT + 0.05);
+  const noisy = ride.map((p, i) => (i === 3 ? bad : p));
+
+  it('cleans the recorded ride and leaves its parts alone, and undoes it', () => {
+    const { whole, first, second } = splitBus(noisy);
+    const before = trip([first, second], noisy);
+    const cleaned = cleanTrip(before);
+    const [a, b] = routesOf(cleaned);
+    expect(a.change?.whole?.path).toHaveLength(whole.path.length - 1);
+    expect({ ...a, change: undefined }).toEqual({ ...first, change: undefined });
+    expect(b).toEqual(second);
+    expect(routesOf(undoCleanup(cleaned))).toEqual([first, second]);
+  });
+
+  it('goes back to the legs cleanup joined when that is undone', () => {
+    const one = leg('bus', 'BUS', pt(0, 135), pt(4, 135.024));
+    const two = leg('later', 'BUS', pt(5, 135.024), pt(9, 135.054));
+    const { first, second } = splitBus(ride, { joinedFrom: [one, two] });
+    const t = { ...trip([first, second]), cleanup: { strayPoints: 0, tidiedRides: 0, joinedLegs: 1 } };
+    expect(routesOf(undoCleanup(t)).map((r) => r.id)).toEqual(['bus', 'later']);
+  });
+
+  it('are not taken for one ride the Timeline cut in two', () => {
+    const { first, second } = splitBus(ride);
+    const none = { status: 'none' as const, candidates: [] };
+    const parts = [first, second].map((r) => ({ ...r, transitLine: undefined, lineMatch: none }));
+    const t = { ...trip(parts), cleanup: { strayPoints: 0, tidiedRides: 0, joinedLegs: 0 } };
+    expect(findSplitRides(t)).toEqual([]);
+  });
+});

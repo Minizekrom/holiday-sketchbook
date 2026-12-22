@@ -1,9 +1,11 @@
 import type { HolidayTrip, LatLng, TimelineRoute, TransitLineMatch } from '../types/sketchbook';
 import { haversineMeters } from '../utils/geo';
+import { findChanges, middlePoints, needsChangeLookup } from './changeOfLine';
 import {
   matchTransitLine,
   needsLineLookup,
   OSM_ROUTE_TYPES,
+  prepareLines,
   restoreOriginalLine,
   SEARCH_RADIUS_METERS,
   type OverpassElement,
@@ -11,8 +13,8 @@ import {
 
 /**
  * Asks OpenStreetMap's Overpass service which public transport lines stop near both ends of each
- * leg. Only the two end points (rounded to about 100 m) and a rough box around the ride are sent;
- * nothing else leaves the browser. The servers spend most of the time queueing, so several legs
+ * leg. Only the two end points (rounded to about 100 m) and a rough box around the ride are sent, and
+ * for a ride with two changes one or two points from the middle, rounded the same. The servers spend most of the time queueing, so several legs
  * share one question.
  */
 
@@ -99,6 +101,8 @@ function rideArea(route: TimelineRoute): string {
   return [down(south - padLat), down(west - padLng), up(north + padLat), up(east + padLng)].join(',');
 }
 
+const roundedPoint = (p: LatLng) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+
 /**
  * The part of a question about one leg, or null when it is not a public transport leg. The same
  * for both directions, so the ride back can use the answer for the ride there.
@@ -107,8 +111,7 @@ export function legQuery(route: TimelineRoute): string | null {
   const types = OSM_ROUTE_TYPES[route.mode];
   if (!types) return null;
   const rail = RAIL_MODES.has(route.mode);
-  const round = (p: LatLng) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
-  const [a, b] = [round(route.startCoords), round(route.endCoords)].sort();
+  const [a, b] = [roundedPoint(route.startCoords), roundedPoint(route.endCoords)].sort();
   return `${stopsNear(a, 'a', rail)}
 ${stopsNear(b, 'b', rail)}
 (rel(bn.a);rel(bw.a);)->.ra;
@@ -120,6 +123,41 @@ out tags;
 way(r.lines:"platform");
 out tags;
 .lines out count;`;
+}
+
+/** What to send back about the lines found: their shapes and stop names, inside the ride's area. */
+function linesInArea(area: string): string {
+  return `.lines out geom(${area});
+node(r.lines)(${area});
+out tags;
+way(r.lines:"platform")(${area});
+out tags;
+.lines out count;`;
+}
+
+/** Asks for the lines at either end of a ride, for when no line stops at both. */
+export function changeQuery(route: TimelineRoute): string {
+  const types = OSM_ROUTE_TYPES[route.mode]!;
+  const rail = RAIL_MODES.has(route.mode);
+  const [a, b] = [roundedPoint(route.startCoords), roundedPoint(route.endCoords)].sort();
+  return `${stopsNear(a, 'a', rail)}
+${stopsNear(b, 'b', rail)}
+(rel(bn.a);rel(bw.a);rel(bn.b);rel(bw.b);)->.near;
+rel.near[type=route][route~"^(${types.join('|')})$"]->.lines;
+${linesInArea(rideArea(route))}`;
+}
+
+/** Asks for the lines passing points in the middle of a ride. */
+export function middleQuery(route: TimelineRoute, points: LatLng[]): string {
+  const types = OSM_ROUTE_TYPES[route.mode]!;
+  const ways = [...new Set(points.map(roundedPoint))].map((p) =>
+    RAIL_MODES.has(route.mode)
+      ? `way(around:${260 + ROUNDING_METERS},${p})[railway~"^(rail|subway|light_rail|monorail|tram|narrow_gauge)$"];`
+      : `way(around:${120 + ROUNDING_METERS},${p})[highway];`
+  );
+  return `(${ways.join('')})->.tracks;
+rel(bw.tracks)[type=route][route~"^(${types.join('|')})$"]->.lines;
+${linesInArea(rideArea(route))}`;
 }
 
 export function buildQuestion(parts: string[]): string {
@@ -241,16 +279,21 @@ export interface LegRef {
   routeId: string;
 }
 
-/** Public transport legs in a trip that have not been looked up yet. */
-export function legsNeedingLookup(trip: HolidayTrip): LegRef[] {
+function legsWhere(trip: HolidayTrip, wanted: (route: TimelineRoute) => boolean): LegRef[] {
   const legs: LegRef[] = [];
   trip.days.forEach((day, dayIndex) => {
     for (const e of day.entries) {
-      if (e.kind === 'route' && needsLineLookup(e.route)) legs.push({ dayIndex, routeId: e.route.id });
+      if (e.kind === 'route' && wanted(e.route)) legs.push({ dayIndex, routeId: e.route.id });
     }
   });
   return legs;
 }
+
+/** Public transport legs in a trip that have not been looked up yet. */
+export const legsNeedingLookup = (trip: HolidayTrip) => legsWhere(trip, needsLineLookup);
+
+/** Rides that fit no single line and may have had a change of line. */
+export const ridesNeedingChanges = (trip: HolidayTrip) => legsWhere(trip, needsChangeLookup);
 
 /** Legs that ask exactly the same thing. */
 interface Ask {
@@ -354,6 +397,83 @@ export async function lookUpLines<T extends LegRef>(
       const half = Math.ceil(unknown.length / 2);
       if (unknown.length > 1) batches.unshift(unknown.slice(0, half), unknown.slice(half));
       else batches.push(unknown);
+    }
+  }
+  return { failed };
+}
+
+/**
+ * Looks for changes of line in rides that fit no single line. These answers are big, because they
+ * hold every line at both ends, so each ride is its own question and nothing is remembered.
+ */
+export async function lookUpChanges<T extends LegRef>(
+  rides: T[],
+  getRoute: (ride: T) => TimelineRoute | undefined,
+  onResult: (ride: T, match: TransitLineMatch) => void,
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<{ failed: number }> {
+  const current = (ride: T) => {
+    const route = getRoute(ride);
+    return route && needsChangeLookup(route) ? route : undefined;
+  };
+
+  let asked = false;
+  let failedInARow = 0;
+  const ask = async (part: string) => {
+    if (asked) await sleep(failedInARow > 0 ? RETRY_AFTER_MS : SPACING_MS, signal);
+    asked = true;
+    // Big answers take the server longer than the usual time for one ride
+    const question = buildQuestion([part]).replace(/timeout:\d+/, 'timeout:60');
+    return splitAnswer(await runQuestion(question, signal), 1)[0];
+  };
+
+  // The same trip on other days, or the way back, has the same answer
+  const questions = new Map<string, T[]>();
+  for (const ride of rides) {
+    const route = current(ride);
+    const part = route ? changeQuery(route) : '';
+    questions.set(part, [...(questions.get(part) ?? []), ride]);
+  }
+
+  let done = questions.get('')?.length ?? 0;
+  let failed = 0;
+  questions.delete('');
+  for (const [part, same] of questions) {
+    if (signal?.aborted) break;
+    let left = same;
+    if (failedInARow < 3) {
+      try {
+        const atEnds = await ask(part);
+        failedInARow = 0;
+        for (const ride of same) {
+          const route = current(ride);
+          if (route) {
+            const lines = prepareLines(route.mode, atEnds);
+            let match = findChanges(route, lines, 1);
+            const middle = match.status === 'none' ? middlePoints(route, lines) : [];
+            if (middle.length > 0) {
+              const known = new Set(lines.map((line) => line.osmId));
+              const between = prepareLines(route.mode, await ask(middleQuery(route, middle)));
+              const all = [...lines, ...between.filter((line) => !known.has(line.osmId))];
+              match = findChanges(route, all, 2);
+              failedInARow = 0;
+            }
+            // The user may have edited the ride while the server was busy
+            if (current(ride)) onResult(ride, match);
+          }
+          left = left.slice(1);
+          onProgress?.(++done, rides.length);
+        }
+      } catch (err) {
+        if (isAbort(err)) break;
+        failedInARow++;
+      }
+    }
+    if (left.length > 0) {
+      failed += left.length;
+      done += left.length;
+      onProgress?.(done, rides.length);
     }
   }
   return { failed };
