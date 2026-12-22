@@ -223,6 +223,17 @@ describe('lines mapped without stops', () => {
   });
 });
 
+describe('services passing through', () => {
+  it('come after the line itself, which is mapped with fewer pieces of track', () => {
+    const pieces = Array.from({ length: 60 }, (_, i) => wayAlong(135.03 + i * 0.002, 135.032 + i * 0.002));
+    const elements = [
+      ...line({ route: 'bus', ref: 'Through' }, [wayAlong(135.0, 135.03), ...pieces], STOPS),
+      ...line({ route: 'bus', ref: 'Local' }, [wayAlong(135.0, 135.03)], STOPS),
+    ];
+    expect(matchTransitLine(busLeg(), elements).candidates.map((c) => c.line)).toEqual(['Bus Local', 'Bus Through']);
+  });
+});
+
 describe('loop lines', () => {
   it('follows a loop line past the point where it starts and ends', () => {
     // A square loop: east along 35.000, north, west along 35.010, south back to the start

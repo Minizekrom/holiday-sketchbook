@@ -1,4 +1,5 @@
 import type {
+  DayEntry,
   HolidayTrip,
   LatLng,
   TimelineRoute,
@@ -17,6 +18,7 @@ import {
   reusePick,
   sameTrip,
   SEARCH_RADIUS_METERS,
+  sliceTrack,
   thinOut,
   tieMarginMeters,
   typicalOffTrack,
@@ -44,15 +46,106 @@ const WAY_PATH_POINTS = 120;
 /** Big cities have millions of combinations, so only the best few are ever kept */
 const KEEP_COMBINATIONS = 300;
 
+/** A single line that stops further than this from where the ride went does not explain all of it */
+const UNEXPLAINED_METERS = 300;
+/** Stops are often a little way from the station, so they have to be further off to count */
+const UNEXPLAINED_BY_STOP_METERS = 400;
+const MAX_STOP_METERS = 2000;
+
 const trailOf = (route: TimelineRoute) => route.path.slice(1, -1);
 
-/** Rides that fit no single line and have not been checked for a change of line. */
-export function needsChangeLookup(route: TimelineRoute): boolean {
-  const match = route.lineMatch;
+/** The ride as the phone recorded it, also while it is drawn on a real line. */
+function asRecorded(route: TimelineRoute): TimelineRoute {
+  const original = route.lineMatch?.original;
+  return original ? { ...route, ...original } : route;
+}
+
+// ---------- where a ride really began and ended ----------
+
+interface PlaceNearby {
+  coords: LatLng;
+  /** Metres walked between the place and the ride */
+  walked: number;
+}
+
+/** The places visited right before and after a ride. */
+export interface Surroundings {
+  before?: PlaceNearby;
+  after?: PlaceNearby;
+}
+
+export function surroundingsOf(entries: DayEntry[], routeId: string): Surroundings {
+  const index = entries.findIndex((e) => e.kind === 'route' && e.route.id === routeId);
+  const look = (step: 1 | -1): PlaceNearby | undefined => {
+    let walked = 0;
+    for (let i = index + step; i >= 0 && i < entries.length; i += step) {
+      const e = entries[i];
+      if (e.kind === 'stop') return { coords: e.stop.coords, walked };
+      if (e.route.mode !== 'WALKING') return undefined;
+      walked += e.route.distanceMeters;
+    }
+    return undefined;
+  };
+  return index < 0 ? {} : { before: look(-1), after: look(1) };
+}
+
+/** A place the ride may really have begun or ended, and how near to it a stop has to be. */
+interface Anchor {
+  coords: LatLng;
+  reach: number;
+}
+
+/**
+ * The phone is often late to notice that a ride began or ended. So besides the recorded end, this
+ * gives a GPS point that went further, and the place visited next when the walk there was too short.
+ */
+function anchorsAt(end: 'start' | 'end', recorded: TimelineRoute, around: Surroundings): Anchor[] {
+  const [here, other] =
+    end === 'end' ? [recorded.endCoords, recorded.startCoords] : [recorded.startCoords, recorded.endCoords];
+  const anchors: Anchor[] = [{ coords: here, reach: SEARCH_RADIUS_METERS }];
+  const beyond = trailOf(recorded).at(end === 'end' ? -1 : 0);
+  if (
+    beyond &&
+    haversineMeters(beyond, here) > UNEXPLAINED_METERS &&
+    haversineMeters(beyond, other) > haversineMeters(here, other)
+  ) {
+    anchors.push({ coords: beyond, reach: UNEXPLAINED_BY_STOP_METERS });
+  }
+  const place = end === 'end' ? around.after : around.before;
+  if (place) {
+    const away = haversineMeters(place.coords, here);
+    if (away <= MAX_STOP_METERS && away - place.walked > UNEXPLAINED_BY_STOP_METERS) {
+      anchors.push({ coords: place.coords, reach: UNEXPLAINED_BY_STOP_METERS });
+    }
+  }
+  return anchors;
+}
+
+/** Whether a single line gets the traveller from where the ride began to where it ended. */
+function explainsRide(candidate: TransitLineCandidate, route: TimelineRoute, around: Surroundings): boolean {
+  const recorded = asRecorded(route);
+  const reaches = (end: 'start' | 'end') => {
+    const stop = end === 'end' ? candidate.path[candidate.path.length - 1] : candidate.path[0];
+    return anchorsAt(end, recorded, around).every(
+      ({ coords }, i) => haversineMeters(stop, coords) <= (i === 0 ? UNEXPLAINED_METERS : UNEXPLAINED_BY_STOP_METERS)
+    );
+  };
+  return candidate.path.length > 0 && reaches('start') && reaches('end');
+}
+
+/** Whether changes of line can be looked for at all in a ride like this. */
+export function canHaveChanges(route: TimelineRoute): boolean {
   if (!OSM_ROUTE_TYPES[route.mode] || route.mode === 'FERRY' || route.change) return false;
-  if (match?.status !== 'none' || match.dismissed || match.changesChecked) return false;
   const straight = haversineMeters(route.startCoords, route.endCoords);
   return straight >= MIN_RIDE_METERS && straight <= MAX_RIDE_METERS;
+}
+
+/** Rides no single line explains, that have not been checked for a change of line. */
+export function needsChangeLookup(route: TimelineRoute, around: Surroundings = {}): boolean {
+  const match = route.lineMatch;
+  if (!match || match.dismissed || match.pickedByUser || match.changesChecked) return false;
+  if (!canHaveChanges(route)) return false;
+  return !match.candidates.some((c) => explainsRide(c, route, around));
 }
 
 // ---------- finding ways ----------
@@ -75,10 +168,15 @@ interface Link {
   walk: number;
   /** Metres between the ride's own end and the stop used there */
   gap: number;
+  /** The place at the ride's end that the stop is near */
+  place: LatLng;
 }
 
 interface Combination {
   stretches: Stretch[];
+  /** Where the ride really began and ended, by this way */
+  start: LatLng;
+  end: LatLng;
   /** Metres off the trail plus everything else that speaks against it; lower is better */
   score: number;
 }
@@ -154,16 +252,50 @@ function keepOneOfEach(links: Link[]): Link[] {
   return [...best.values()];
 }
 
-function nearestStops(line: PreparedLine, p: LatLng): { stops: number[]; gap: number } | null {
+/**
+ * Whether two lines share the track between two stops of the first, so that changing from one to
+ * the other there would be pointless.
+ */
+function sharesTrack(line: PreparedLine, from: number, to: number, other: PreparedLine): boolean {
+  const [a, b] = [line.stops[from], line.stops[to]];
+  const stopsAtBoth = [a, b].every((stop) =>
+    other.stops.some((s) => haversineMeters(s.coords, stop.coords) <= MAX_CHANGE_WALK_METERS)
+  );
+  if (!stopsAtBoth) return false;
+  const between = sliceTrack(line.track, a.along, b.along);
+  const middle = [0.25, 0.5, 0.75].map((share) => between[Math.floor((between.length - 1) * share)]);
+  const [first, ...rest] = [a.coords, ...middle, b.coords].map((p) => projectOntoTrack(other.track, p));
+  let last = first.along;
+  return (
+    first.offMeters <= MAX_CHANGE_WALK_METERS &&
+    rest.every(({ along, offMeters }) => {
+      // Has to run the same way too
+      const onward = along >= last - 50 || (other.lap !== undefined && along + other.lap >= last);
+      last = along;
+      return offMeters <= MAX_CHANGE_WALK_METERS / 2 && onward;
+    })
+  );
+}
+
+function nearestStops(
+  line: PreparedLine,
+  p: LatLng,
+  reach: number
+): { stops: number[]; gap: number } | null {
   const gaps = line.stops.map((s) => haversineMeters(s.coords, p));
   const gap = Math.min(...gaps);
-  if (gap > SEARCH_RADIUS_METERS) return null;
+  if (gap > reach) return null;
   // A loop line has its nearest stop twice
   return { gap, stops: gaps.flatMap((g, i) => (g <= gap + 1 ? [i] : [])) };
 }
 
 /** Every way to string two or three lines together between the ride's ends, best first. */
-function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 1 | 2): Combination[] {
+function findCombinations(
+  route: TimelineRoute,
+  lines: PreparedLine[],
+  changes: 1 | 2,
+  around: Surroundings
+): Combination[] {
   const trail = thinOut(trailOf(route), COMPARE_POINTS);
   const makeStretch = stretchMaker(trail);
   const straight = haversineMeters(route.startCoords, route.endCoords);
@@ -173,19 +305,42 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
   const labels = new Map(lines.map((line) => [line, lineLabel(line.tags)]));
   const isSameLine = (a: PreparedLine, b: PreparedLine) => labels.get(a) === labels.get(b);
 
-  const starts = lines.flatMap((line) => {
-    const near = nearestStops(line, route.startCoords);
-    return near ? [{ line, stop: near.stops[0], gap: near.gap }] : [];
-  });
-  const ends = lines.flatMap((line) => {
-    const near = nearestStops(line, route.endCoords);
-    return near ? near.stops.map((stop) => ({ line, stop, gap: near.gap })) : [];
-  });
+  const stopsAt = (end: 'start' | 'end') =>
+    anchorsAt(end, route, around).flatMap(({ coords, reach }) =>
+      lines.flatMap((line) => {
+        const near = nearestStops(line, coords, reach);
+        if (!near) return [];
+        const stops = end === 'start' ? near.stops.slice(0, 1) : near.stops;
+        return stops.map((stop) => ({ line, stop, gap: near.gap, place: coords }));
+      })
+    );
+  const starts = stopsAt('start');
+  const ends = stopsAt('end');
+
+  // Nobody changes to a line that runs beside the one they are on, or that comes back past them
+  const pointless = new Map<string, boolean>();
+  const isPointless = (a: Stretch, b: Stretch): boolean => {
+    const key = [a.line.osmId, a.from, a.to, b.line.osmId, b.from, b.to].join();
+    let known = pointless.get(key);
+    if (known === undefined) {
+      const near = (p: LatLng, stops: PreparedLine['stops']) =>
+        stops.some((s) => haversineMeters(s.coords, p) <= MAX_CHANGE_WALK_METERS);
+      const board = a.line.stops[a.from].coords;
+      const alight = b.line.stops[b.to].coords;
+      known =
+        sharesTrack(b.line, b.from, b.to, a.line) ||
+        sharesTrack(a.line, a.from, a.to, b.line) ||
+        near(board, b.line.stops.slice(b.from + 1, b.to)) ||
+        near(alight, a.line.stops.slice(a.from + 1, a.to));
+      pointless.set(key, known);
+    }
+    return known;
+  };
 
   const isPart = (line: PreparedLine, from: number, to: number) =>
     to > from && line.stops[to].along - line.stops[from].along >= MIN_PART_METERS;
 
-  let found: Array<{ stretches: Stretch[]; rough: number; extra: number }> = [];
+  let found: Array<Omit<Combination, 'score'> & { rough: number; extra: number }> = [];
   let worstKept = Infinity;
   const keepBest = () => {
     found = found.sort((a, b) => a.rough - b.rough).slice(0, KEEP_COMBINATIONS);
@@ -203,6 +358,7 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
               stop: hop.to,
               walk: hop.walk,
               gap: start.gap,
+              place: start.place,
             }))
         )
     );
@@ -210,7 +366,9 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
 
     const outOf: Link[] =
       changes === 1
-        ? ends.filter((end) => end.line === line).map((end) => ({ stop: end.stop, walk: 0, gap: end.gap }))
+        ? ends
+            .filter((end) => end.line === line)
+            .map((end) => ({ stop: end.stop, walk: 0, gap: end.gap, place: end.place }))
         : keepOneOfEach(
             ends
               .filter((end) => !isSameLine(end.line, line))
@@ -222,6 +380,7 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
                     stop: hop.from,
                     walk: hop.walk,
                     gap: end.gap,
+                    place: end.place,
                   }))
               )
           );
@@ -254,7 +413,14 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
         }
         const rough = sum / (trail.length || 1) + extra;
         if (rough >= worstKept) continue;
-        found.push({ stretches: [a.stretch!, middle, ...(b.stretch ? [b.stretch] : [])], rough, extra });
+        if (isPointless(a.stretch!, middle) || (b.stretch && isPointless(middle, b.stretch))) continue;
+        found.push({
+          stretches: [a.stretch!, middle, ...(b.stretch ? [b.stretch] : [])],
+          start: a.place,
+          end: b.place,
+          rough,
+          extra,
+        });
         if (found.length >= KEEP_COMBINATIONS * 4) keepBest();
       }
     }
@@ -262,10 +428,10 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
 
   keepBest();
   return found
-    .map(({ stretches, extra }) => {
+    .map(({ stretches, start, end, extra }) => {
       const offs = trail.map((_, i) => Math.min(...stretches.map((s) => s.offs[i])));
       const off = offs.length > 0 ? typicalOffTrack(offs) : 0;
-      return { stretches, off, score: off + extra };
+      return { stretches, start, end, off, score: off + extra };
     })
     .filter(({ off }) => off <= limit)
     .sort((a, b) => a.score - b.score);
@@ -336,7 +502,7 @@ export const wayName = (way: TransitWay) => way.parts.map(lineOf).join(', then '
 /** The parts of a ride with each one's own lines looked up, or null when a part fits no line. */
 function makeParts(
   route: TimelineRoute,
-  { stretches }: Combination,
+  { stretches, start, end: finish }: Combination,
   lines: PreparedLine[]
 ): TimelineRoute[] | null {
   const shares = shareOutTrail(trailOf(route), stretches);
@@ -354,8 +520,8 @@ function makeParts(
     before += meters;
     const end = i === last ? 1 : before / total;
     const share = (whole: number) => Math.round(whole * end) - Math.round(whole * begin);
-    const startCoords = i === 0 ? route.startCoords : line.stops[from].coords;
-    const endCoords = i === last ? route.endCoords : line.stops[to].coords;
+    const startCoords = i === 0 ? start : line.stops[from].coords;
+    const endCoords = i === last ? finish : line.stops[to].coords;
     const previous = stretches[i - 1];
     const part: TimelineRoute = {
       id: i === 0 ? route.id : `${route.id}~${i + 1}`,
@@ -430,14 +596,36 @@ function isSameWay(way: TransitWay, parts: TimelineRoute[]): boolean {
   );
 }
 
-/** Ways to make a ride with one or two changes, and whether one is clear or the user has to say. */
-export function findChanges(route: TimelineRoute, lines: PreparedLine[], changes: 1 | 2): TransitLineMatch {
+/**
+ * Ways to make a ride with one or two changes, and whether one is clear or the user has to say.
+ * When a single line fits the ride too, it is always for the user to say.
+ */
+export function findChanges(
+  ride: TimelineRoute,
+  lines: PreparedLine[],
+  changes: 1 | 2,
+  around: Surroundings = {},
+  /** Also ways between the same stops as a single line, because the user says there was a change */
+  asked = false
+): TransitLineMatch {
+  const route = asRecorded(ride);
+  const single = ride.lineMatch?.candidates ?? [];
   const margin = tieMarginMeters(route.mode);
   const ways: Array<TransitWay & { score: number }> = [];
-  for (const combination of findCombinations(route, lines, changes).slice(0, 80)) {
+  for (const combination of findCombinations(route, lines, changes, around).slice(0, 80)) {
     // Ways that fit clearly worse are not worth offering
     if (ways.length === MAX_WAYS) break;
     if (ways.length > 0 && combination.score > ways[0].score + margin * 2) break;
+    const { stretches } = combination;
+    const board = stretches[0].line.stops[stretches[0].from].coords;
+    const lastStretch = stretches[stretches.length - 1];
+    const alight = lastStretch.line.stops[lastStretch.to].coords;
+    const isNoFurther = single.some(
+      ({ path }) =>
+        haversineMeters(path[0], board) <= UNEXPLAINED_METERS &&
+        haversineMeters(path[path.length - 1], alight) <= UNEXPLAINED_METERS
+    );
+    if (isNoFurther && !asked) continue;
     const unnamed = makeParts(route, combination, lines);
     const parts = unnamed && withGivenName(route, unnamed, lines);
     if (!parts) continue;
@@ -452,7 +640,8 @@ export function findChanges(route: TimelineRoute, lines: PreparedLine[], changes
   if (ways.length === 0) return { status: 'none', candidates: [], changesChecked: true };
 
   const runnerUpIsClose = ways.length > 1 && ways[1].score <= ways[0].score + margin;
-  const clear = trailOf(route).length >= MIN_TRAIL_POINTS && !runnerUpIsClose;
+  const clear =
+    single.length === 0 && !asked && trailOf(route).length >= MIN_TRAIL_POINTS && !runnerUpIsClose;
   return {
     status: clear ? 'matched' : 'choose',
     candidates: [],
@@ -466,7 +655,8 @@ export function findChanges(route: TimelineRoute, lines: PreparedLine[], changes
  * One or two GPS points to look for a middle line near: ones that no line from either end passes,
  * or halfway when they all do.
  */
-export function middlePoints(route: TimelineRoute, lines: PreparedLine[]): LatLng[] {
+export function middlePoints(ride: TimelineRoute, lines: PreparedLine[]): LatLng[] {
+  const route = asRecorded(ride);
   const trail = trailOf(route);
   if (trail.length < MIN_TRAIL_POINTS) return [];
   const limit = maxOffTrackMeters(route.mode);
@@ -486,7 +676,10 @@ export function middlePoints(route: TimelineRoute, lines: PreparedLine[]): LatLn
 function splitRide(route: TimelineRoute, match: TransitLineMatch, wayId: string): TimelineRoute[] {
   const way = match.ways?.find((w) => w.id === wayId);
   if (!way) return [route];
-  const whole: TimelineRoute = { ...route, lineMatch: { ...match, status: 'matched', chosenWay: wayId } };
+  const whole: TimelineRoute = {
+    ...asRecorded(route),
+    lineMatch: { ...match, status: 'matched', candidates: [], original: undefined, chosenOsmId: undefined, chosenWay: wayId },
+  };
   return way.parts.map((part, i) => {
     const lines: TransitLineMatch = match.pickedByUser
       ? { ...part.lineMatch!, status: 'matched', chosenOsmId: mainLine(part).osmId }
@@ -527,7 +720,7 @@ const routesOf = (trip: HolidayTrip) =>
 
 /** The way in a ride's list that the user picked for the same trip before, there or back. */
 function wayPickedBefore(route: TimelineRoute, others: TimelineRoute[]): string | undefined {
-  const offered = route.lineMatch?.status === 'choose' ? route.lineMatch.ways : undefined;
+  const offered = route.change || route.lineMatch?.pickedByUser ? undefined : route.lineMatch?.ways;
   if (!offered) return undefined;
   for (const other of others) {
     const whole = other.change?.whole;
@@ -560,14 +753,29 @@ function reuseAnswers(trip: HolidayTrip): HolidayTrip {
   return next;
 }
 
-/** Records what looking for changes found: the ride is split straight away when one way is clear. */
+/**
+ * Records what looking for changes found: the ride is split straight away when one way is clear. A
+ * ride that also fits a single line keeps it, with the ways beside it for the user to pick from.
+ */
 export function recordWays(trip: HolidayTrip, rideId: string, match: TransitLineMatch): HolidayTrip {
   const known = routesOf(trip);
   return reuseAnswers(
     replaceRide(trip, rideId, (whole) =>
       match.status === 'matched' && match.chosenWay
         ? splitRide(whole, match, match.chosenWay).map((part) => reusePick(part, known))
-        : [{ ...whole, lineMatch: match }]
+        : [
+            {
+              ...whole,
+              lineMatch: whole.lineMatch?.candidates.length
+                ? {
+                    ...whole.lineMatch,
+                    changesChecked: true,
+                    // Finding ways opens the question again, also after a line was picked
+                    ...(match.ways && { ways: match.ways, pickedByUser: undefined }),
+                  }
+                : match,
+            },
+          ]
     )
   );
 }

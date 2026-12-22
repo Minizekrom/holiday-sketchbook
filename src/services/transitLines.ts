@@ -1,6 +1,13 @@
-import type { HolidayTrip, LatLng, TimelineRoute, TransitLineMatch } from '../types/sketchbook';
+import type { DayEntry, HolidayTrip, LatLng, TimelineRoute, TransitLineMatch } from '../types/sketchbook';
 import { haversineMeters } from '../utils/geo';
-import { findChanges, middlePoints, needsChangeLookup } from './changeOfLine';
+import {
+  canHaveChanges,
+  findChanges,
+  middlePoints,
+  needsChangeLookup,
+  surroundingsOf,
+  type Surroundings,
+} from './changeOfLine';
 import {
   matchTransitLine,
   needsLineLookup,
@@ -279,21 +286,25 @@ export interface LegRef {
   routeId: string;
 }
 
-function legsWhere(trip: HolidayTrip, wanted: (route: TimelineRoute) => boolean): LegRef[] {
+function legsWhere(
+  trip: HolidayTrip,
+  wanted: (route: TimelineRoute, entries: DayEntry[]) => boolean
+): LegRef[] {
   const legs: LegRef[] = [];
   trip.days.forEach((day, dayIndex) => {
     for (const e of day.entries) {
-      if (e.kind === 'route' && wanted(e.route)) legs.push({ dayIndex, routeId: e.route.id });
+      if (e.kind === 'route' && wanted(e.route, day.entries)) legs.push({ dayIndex, routeId: e.route.id });
     }
   });
   return legs;
 }
 
 /** Public transport legs in a trip that have not been looked up yet. */
-export const legsNeedingLookup = (trip: HolidayTrip) => legsWhere(trip, needsLineLookup);
+export const legsNeedingLookup = (trip: HolidayTrip) => legsWhere(trip, (route) => needsLineLookup(route));
 
-/** Rides that fit no single line and may have had a change of line. */
-export const ridesNeedingChanges = (trip: HolidayTrip) => legsWhere(trip, needsChangeLookup);
+/** Rides that no single line explains, so they may have had a change of line. */
+export const ridesNeedingChanges = (trip: HolidayTrip) =>
+  legsWhere(trip, (route, entries) => needsChangeLookup(route, surroundingsOf(entries, route.id)));
 
 /** Legs that ask exactly the same thing. */
 interface Ask {
@@ -405,27 +416,35 @@ export async function lookUpLines<T extends LegRef>(
 /** Questions about changes that went unanswered since the page was opened. */
 const unanswered = new Set<string>();
 
+export interface RideNow {
+  route: TimelineRoute;
+  around: Surroundings;
+}
+
 /**
- * Looks for changes of line in rides that fit no single line. These answers are big, because they
+ * Looks for changes of line in rides that no single line explains. These answers are big, because they
  * hold every line at both ends, so each ride is its own question and nothing is remembered.
  */
 export async function lookUpChanges<T extends LegRef>(
   rides: T[],
-  getRoute: (ride: T) => TimelineRoute | undefined,
+  getRide: (ride: T) => RideNow | undefined,
   onResult: (ride: T, match: TransitLineMatch) => void,
   onProgress?: (done: number, total: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** The user says these rides had a change, whatever fits them */
+  asked = false
 ): Promise<{ failed: number }> {
   const current = (ride: T) => {
-    const route = getRoute(ride);
-    return route && needsChangeLookup(route) ? route : undefined;
+    const now = getRide(ride);
+    if (!now) return undefined;
+    return (asked ? canHaveChanges(now.route) : needsChangeLookup(now.route, now.around)) ? now : undefined;
   };
 
-  let asked = false;
+  let isFirst = true;
   let failedInARow = 0;
   const ask = async (part: string) => {
-    if (asked) await sleep(failedInARow > 0 ? RETRY_AFTER_MS : SPACING_MS, signal);
-    asked = true;
+    if (!isFirst) await sleep(failedInARow > 0 ? RETRY_AFTER_MS : SPACING_MS, signal);
+    isFirst = false;
     // Big answers take the server longer than the usual time for one ride
     const question = buildQuestion([part]).replace(/timeout:\d+/, 'timeout:60');
     return splitAnswer(await runQuestion(question, signal), 1)[0];
@@ -434,8 +453,8 @@ export async function lookUpChanges<T extends LegRef>(
   // The same trip on other days, or the way back, has the same answer
   const questions = new Map<string, T[]>();
   for (const ride of rides) {
-    const route = current(ride);
-    const part = route ? changeQuery(route) : '';
+    const now = current(ride);
+    const part = now ? changeQuery(restoreOriginalLine(now.route)) : '';
     questions.set(part, [...(questions.get(part) ?? []), ride]);
   }
 
@@ -452,23 +471,27 @@ export async function lookUpChanges<T extends LegRef>(
         const atEnds = await ask(part);
         failedInARow = 0;
         for (const ride of same) {
-          const route = current(ride);
-          if (route) {
+          const before = current(ride);
+          if (before) {
+            const { route, around } = before;
             let lines = prepareLines(route.mode, atEnds);
             let changes: 1 | 2 = 1;
-            let match = findChanges(route, lines, changes);
-            const middle = match.status === 'none' ? middlePoints(route, lines) : [];
+            let match = findChanges(route, lines, changes, around, asked);
+            // A single line that fits most of the ride leaves too little for two changes
+            const fitsOneLine = (route.lineMatch?.candidates.length ?? 0) > 0;
+            const middle =
+              match.status === 'none' && (asked || !fitsOneLine) ? middlePoints(route, lines) : [];
             if (middle.length > 0) {
               const known = new Set(lines.map((line) => line.osmId));
-              const between = prepareLines(route.mode, await ask(middleQuery(route, middle)));
+              const between = prepareLines(route.mode, await ask(middleQuery(restoreOriginalLine(route), middle)));
               lines = [...lines, ...between.filter((line) => !known.has(line.osmId))];
               changes = 2;
-              match = findChanges(route, lines, changes);
+              match = findChanges(route, lines, changes, around, asked);
               failedInARow = 0;
             }
             // The user may have named or settled the ride while the server was busy
             const now = current(ride);
-            if (now && now.transitLine !== route.transitLine) match = findChanges(now, lines, changes);
+            if (now && now.route !== route) match = findChanges(now.route, lines, changes, now.around, asked);
             if (now) onResult(ride, match);
           }
           left = left.slice(1);

@@ -340,6 +340,8 @@ export interface PreparedLine {
   osmId: number;
   tags: Record<string, string>;
   track: Track;
+  /** Pieces of track the whole line is mapped with, also outside the area asked about */
+  wayCount: number;
   /** On a loop line every stop is here twice, once for each time round */
   stops: Array<LineStop & { along: number; offMeters: number }>;
   /** Metres once round, for a loop line */
@@ -402,12 +404,14 @@ function prepareLine(
       .filter((s) => s.offMeters < SEARCH_RADIUS_METERS)
       .sort((a, b) => a.along - b.along)
   );
-  if (!isLoop) return { osmId: relation.id, tags, track, stops: placed };
+  const wayCount = members.filter((m) => m.type === 'way' && !isStopRole(m.role)).length;
+  if (!isLoop) return { osmId: relation.id, tags, track, wayCount, stops: placed };
   // Go round twice, so getting off after the loop's start comes after getting on
   const lap = track.along[track.along.length - 1];
   return {
     osmId: relation.id,
     tags,
+    wayCount,
     track: makeTrack([...points, ...points.slice(1)]),
     stops: [...placed, ...placed.map((s) => ({ ...s, along: s.along + lap }))],
     lap,
@@ -505,6 +509,8 @@ function fitLine(route: TimelineRoute, line: PreparedLine, reach: Reach): Fitted
     score:
       offTrackMeters +
       doubts(route, tags.route ?? '', board.gap + alight.gap, riddenLength, straight) +
+      // On shared track, the line itself is likelier than a service passing through from further away
+      Math.min(6, line.wayCount * 0.04) +
       // Nothing says that a line mapped without stops can be boarded here
       (board.index < 0 ? tieMarginMeters(route.mode) * 0.4 : 0),
   };

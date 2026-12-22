@@ -10,8 +10,11 @@ that stop near both ends, so those rides found nothing and kept the GPS line.
 - A journey planner service: needs timetables for the travel date and sends exact journeys away.
 
 ## Rules
-1. Only rides that fit no single line are tried, from 1 to 100 km, not ferries. Rides that found
-   nothing before this existed get another try.
+1. Rides no single line explains are tried, from 1 to 100 km, not ferries. That is: no line fits, or
+   the best one stops over 300 m from where the ride ended. The phone often notices the end too early,
+   so a GPS point further on counts too, and the next place visited when the walk there was too short
+   (over 400 m missing). These places are only compared in the browser, never sent. When a single line
+   fits as well, it is kept and the app asks. "I changed lines" on a ride looks whatever fits it.
 2. Lines near each end that have stops within 300 m of each other can be changed between. Up to
    three lines. Three are only tried when two do not fit and the ride has GPS points on the way.
 3. The GPS trail decides, with the same limits as single lines. If the second best way is too close,
@@ -22,7 +25,8 @@ that stop near both ends, so those rides found nothing and kept the GPS line.
 5. Times of the parts are worked out from their length, so they are shown as "about".
 6. Nothing is lost: the first part keeps the whole ride, so "Use my GPS line" puts it back. GPS
    cleanup and its undo work on the kept ride.
-7. A ride whose line is already named keeps to ways that use that line.
+7. Changing between services on the same track, or going past a stop and back, is never offered.
+8. A ride whose line is already named keeps to ways that use that line.
 
 ## What is sent
 As before, each ride's ends rounded to about 100 m and a rough box. For a third line, also one or

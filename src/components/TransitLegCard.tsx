@@ -1,6 +1,6 @@
 import { memo, useState, type CSSProperties } from 'react';
 import type { TimelineRoute, TransitLineMatch, TransitWay } from '../types/sketchbook';
-import { mainLine } from '../services/changeOfLine';
+import { canHaveChanges, mainLine } from '../services/changeOfLine';
 import { applyLineCandidate, restoreOriginalLine } from '../services/transitMatcher';
 import {
   formatDistance,
@@ -69,6 +69,7 @@ interface TransitLegCardProps {
   /** Stop naming or line matching is running */
   lookupBusy: boolean;
   onFindLine: (routeId: string) => void;
+  onFindChanges: (routeId: string) => void;
   onChooseWay: (rideId: string, wayId: string) => void;
   onPutBackRide: (rideId: string) => void;
 }
@@ -81,6 +82,7 @@ export const TransitLegCard = memo(function TransitLegCard({
   onUpdateRoute,
   lookupBusy,
   onFindLine,
+  onFindChanges,
   onChooseWay,
   onPutBackRide,
 }: TransitLegCardProps) {
@@ -107,7 +109,9 @@ export const TransitLegCard = memo(function TransitLegCard({
   // A ride with a change of line is several cards; its first one speaks for the whole ride
   const { change } = route;
   const isFirstPart = change?.part === 0;
-  const waysToAsk = match?.status === 'choose' ? match.ways : undefined;
+  const waysToAsk = change || match?.pickedByUser ? undefined : match?.ways;
+  // One line fits as well, so changing is only a suggestion
+  const fitsOneLine = Boolean(match && match.candidates.length > 0);
   const otherWays = change?.whole?.lineMatch;
   const [waysOpen, setWaysOpen] = useState(false);
 
@@ -245,6 +249,17 @@ export const TransitLegCard = memo(function TransitLegCard({
               Use my GPS line
             </button>
           )}
+          {!waysToAsk && canHaveChanges(route) && (
+            <button
+              type="button"
+              disabled={lookupBusy}
+              onClick={() => onFindChanges(route.id)}
+              title="Look for the lines you used on OpenStreetMap"
+              className="link"
+            >
+              I changed lines
+            </button>
+          )}
           {isFirstPart && otherWays?.ways && otherWays.ways.length > 1 && (
             <button
               type="button"
@@ -258,18 +273,37 @@ export const TransitLegCard = memo(function TransitLegCard({
         </div>
       )}
 
-      {/* No single line fits: say which lines it was, with the change between them */}
+      {/* No single line explains the ride: say which lines it was, with the change between them */}
       {waysToAsk && (
         <div className="mt-2 text-sm">
-          <p className="mb-2 font-semibold">Which way did you go?</p>
+          <p className="mb-2 font-semibold">
+            {choosing
+              ? 'Or did you change lines?'
+              : fitsOneLine
+                ? 'Did you change lines?'
+                : 'Which way did you go?'}
+          </p>
           <WayChoice
             ways={waysToAsk}
             fallbackColor={meta.color}
             onChoose={(wayId) => onChooseWay(route.id, wayId)}
           />
-          <button type="button" onClick={backToGpsLine} className="link mt-2">
-            None of these
-          </button>
+          {!choosing && (
+            <button
+              type="button"
+              onClick={
+                fitsOneLine
+                  ? () =>
+                      onUpdateRoute(route.id, {
+                        lineMatch: { ...match!, ways: undefined, pickedByUser: true },
+                      })
+                  : backToGpsLine
+              }
+              className="link mt-2"
+            >
+              {fitsOneLine ? 'No, it was one line' : 'None of these'}
+            </button>
+          )}
         </div>
       )}
       {waysOpen && change && otherWays?.ways && (

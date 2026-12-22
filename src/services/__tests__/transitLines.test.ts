@@ -188,7 +188,10 @@ describe('lookUpChanges', () => {
     const results = new Map<string, TransitLineMatch>();
     const going = lines.lookUpChanges(
       rides.map((r) => ({ dayIndex: 0, routeId: r.id })),
-      (l) => rides.find((r) => r.id === l.routeId),
+      (l) => {
+        const route = rides.find((r) => r.id === l.routeId);
+        return route && { route, around: {} };
+      },
       (l, m) => results.set(l.routeId, m)
     );
     await vi.runAllTimersAsync();

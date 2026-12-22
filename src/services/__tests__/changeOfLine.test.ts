@@ -7,10 +7,11 @@ import {
   needsChangeLookup,
   putBackRide,
   recordWays,
+  surroundingsOf,
   wayName,
 } from '../changeOfLine';
 import { recomputeDayStats } from '../tripAssembler';
-import { prepareLines, type OverpassElement } from '../transitMatcher';
+import { matchTransitLine, prepareLines, recordLineMatch, type OverpassElement } from '../transitMatcher';
 
 // A small city on a grid. 0.01 degrees is about 1.1 km north or 0.9 km east
 const at = (lat: number, lng: number): LatLng => ({ lat, lng });
@@ -301,6 +302,83 @@ describe('needsChangeLookup', () => {
     expect(needsChangeLookup(ride(VIA_CROSS, { mode: 'WALKING' }))).toBe(false);
     expect(needsChangeLookup(ride([at(35, 135), at(35.004, 135)]))).toBe(false);
     expect(needsChangeLookup(ride([at(35, 135), at(36.5, 135)]))).toBe(false);
+  });
+});
+
+describe('a ride one line nearly explains', () => {
+  // Hanzomon then Oedo: the first line stops 1.1 km short of the place visited next. The phone
+  // noticed the end of the ride too early, 450 m past the station where the lines meet
+  const path = [at(35.0003, 135), at(35.0004, 135.006), at(34.9996, 135.014), at(35.004, 135.02)];
+  const lines = [...EAST, ...NORTH];
+  const place = (id: string, coords: LatLng): DayEntry => ({
+    kind: 'stop',
+    stop: { id, name: id, coords, startTime: '', endTime: '', durationMinutes: 1, photoIds: [] },
+  });
+  const walk = (meters: number): DayEntry => ({
+    kind: 'route',
+    route: ride([at(35.004, 135.02), at(35.0044, 135.02)], { id: 'walk', mode: 'WALKING', distanceMeters: meters, lineMatch: undefined }),
+  });
+  const base = ride(path, { distanceMeters: 2600 });
+  const matched = recordLineMatch({ ...base, lineMatch: undefined }, matchTransitLine({ ...base, lineMatch: undefined }, lines));
+  const day = (route: TimelineRoute, meters: number, next = at(35.0105, 135.02)): DayEntry[] => [
+    place('home', at(35, 135)),
+    { kind: 'route', route },
+    walk(meters),
+    place('museum', next),
+  ];
+
+  it('is checked for a change, though a line was matched', () => {
+    expect(matched.transitLine).toBe('East Line');
+    expect(needsChangeLookup(matched, surroundingsOf(day(matched, 60), 'ride'))).toBe(true);
+    expect(needsChangeLookup({ ...matched, lineMatch: { ...matched.lineMatch!, pickedByUser: true } })).toBe(false);
+  });
+
+  it('is left alone when a walk explains the rest', () => {
+    const near = ride([...path.slice(0, 3), at(35.001, 135.02)], { distanceMeters: 2000, lineMatch: undefined });
+    const fine = recordLineMatch(near, matchTransitLine(near, lines));
+    expect(needsChangeLookup(fine, surroundingsOf(day(fine, 1050), 'ride'))).toBe(false);
+    expect(needsChangeLookup(fine, surroundingsOf(day(fine, 60), 'ride'))).toBe(true);
+  });
+
+  it('keeps its line and asks, then splits when the user says so', () => {
+    const around = surroundingsOf(day(matched, 60), 'ride');
+    const match = findChanges(matched, prepareLines('SUBWAY', lines), 1, around);
+    expect(match.status).toBe('choose');
+    expect(match.ways?.map(wayName)).toEqual(['East Line, then North Line']);
+    const asking = recordWays(trip(matched), 'ride', match);
+    expect(routesOf(asking)[0].transitLine).toBe('East Line');
+    expect(needsChangeLookup(routesOf(asking)[0], around)).toBe(false);
+
+    const parts = routesOf(chooseWay(asking, 'ride', match.ways![0].id));
+    expect(parts.map((p) => p.transitLine)).toEqual(['East Line', 'North Line']);
+    expect(parts[1].transitStops?.at(-1)?.name).toBe('N1');
+    // Putting it back gives the GPS line, not the single line's track
+    const [back] = routesOf(putBackRide(chooseWay(asking, 'ride', match.ways![0].id), 'ride'));
+    expect(back.path).toEqual(path);
+    expect(back.transitLine).toBeUndefined();
+  });
+
+  it('uses a GPS point that went further than the recorded end', () => {
+    const over = ride([...path, at(35.0098, 135.0201), at(35.0035, 135.02)], { distanceMeters: 2600, lineMatch: undefined });
+    const one = recordLineMatch(over, matchTransitLine(over, lines));
+    expect(one.transitLine).toBe('East Line');
+    expect(needsChangeLookup(one)).toBe(true);
+    expect(findChanges(one, prepareLines('SUBWAY', lines), 1).ways?.map(wayName)).toEqual(['East Line, then North Line']);
+  });
+
+  it('does not suggest changing between services on the same track, or going past and back', () => {
+    const express = line('Airport Express', [
+      ['W', 35, 134.98],
+      ['Home', 35, 135],
+      ['Cross', 35, 135.02],
+      ['E4', 35, 135.04],
+    ]);
+    const outward = line('Branch', [
+      ['Home', 35, 135],
+      ['W', 35, 134.98],
+    ]);
+    const route = ride([at(35, 135), at(35, 135.01), at(35, 135.02), at(35, 135.03)]);
+    expect(findChanges(route, prepareLines('SUBWAY', [...EAST, ...express, ...outward]), 1, {}, true).status).toBe('none');
   });
 });
 

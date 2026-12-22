@@ -32,6 +32,8 @@ interface DaySpreadProps {
   onNext: () => void;
   onMatchLines: () => void;
   onFindLine: (routeId: string) => void;
+  /** Looks for a change of line in a ride the user says had one */
+  onFindChanges: (routeId: string) => void;
   /** Splits a ride with a change of line the way the user says it went */
   onChooseWay: (rideId: string, wayId: string) => void;
   /** Puts a ride split at a change of line back as it was recorded */
@@ -61,6 +63,7 @@ export function DaySpread({
   onNext,
   onMatchLines,
   onFindLine,
+  onFindChanges,
   onChooseWay,
   onPutBackRide,
   onUpdateDay,
@@ -92,6 +95,7 @@ export function DaySpread({
   const updateStop = useStableCallback(onUpdateStop);
   const updateRoute = useStableCallback(onUpdateRoute);
   const findLine = useStableCallback(onFindLine);
+  const findChanges = useStableCallback(onFindChanges);
   const pickWay = useStableCallback(onChooseWay);
   const putBack = useStableCallback(onPutBackRide);
 
@@ -276,6 +280,7 @@ export function DaySpread({
                   onUpdateRoute={updateRoute}
                   lookupBusy={lookupBusy}
                   onFindLine={findLine}
+                  onFindChanges={findChanges}
                   onChooseWay={pickWay}
                   onPutBackRide={putBack}
                 />
