@@ -1,33 +1,10 @@
 import type { SketchPhoto } from '../types/sketchbook';
 import { PHOTO_RELAY_URL } from '../config';
+import { requestGoogleToken } from './googleSignIn';
 import { parseSingleImage } from './photoParser';
 
-const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const PICKER_SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
 const PICKER_API_BASE = 'https://photospicker.googleapis.com/v1';
-
-interface GoogleTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
-}
-
-interface GoogleOAuth2 {
-  initTokenClient: (config: {
-    client_id: string;
-    scope: string;
-    callback: (response: { access_token?: string; error?: string; error_description?: string }) => void;
-    error_callback?: (err: { type?: string; message?: string }) => void;
-  }) => GoogleTokenClient;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        oauth2?: GoogleOAuth2;
-      };
-    };
-  }
-}
 
 interface PickerSessionResponse {
   id: string;
@@ -48,57 +25,6 @@ interface PickerMediaItem {
     mimeType?: string;
     filename?: string;
   };
-}
-
-function loadGisScript(): Promise<void> {
-  if (window.google?.accounts?.oauth2) return Promise.resolve();
-
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`);
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Failed to load Google Identity Services.')), {
-        once: true,
-      });
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = GIS_SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Google Identity Services script.'));
-    document.head.appendChild(script);
-  });
-}
-
-async function requestAccessToken(clientId: string): Promise<string> {
-  await loadGisScript();
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!oauth2) {
-    throw new Error('Google Identity Services did not initialize.');
-  }
-
-  return new Promise((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: clientId.trim(),
-      scope: PICKER_SCOPE,
-      callback: (res) => {
-        if (res.error) {
-          reject(new Error(res.error_description || res.error));
-        } else if (res.access_token) {
-          resolve(res.access_token);
-        } else {
-          reject(new Error('No access token returned by Google.'));
-        }
-      },
-      error_callback: (err) => {
-        reject(new Error(err.message || err.type || 'Google sign-in popup was closed or blocked.'));
-      },
-    });
-    client.requestAccessToken({ prompt: '' });
-  });
 }
 
 /** Reads Google's duration format, e.g. "3.5s". */
@@ -146,7 +72,7 @@ export async function importFromGooglePhotosPicker(
   }
 
   callbacks?.onStatus?.('Opening Google sign-in...');
-  const accessToken = await requestAccessToken(clientId);
+  const { value: accessToken } = await requestGoogleToken(clientId, PICKER_SCOPE);
 
   callbacks?.onStatus?.('Creating Google Photos Picker session...');
   const sessionRes = await fetch(`${PICKER_API_BASE}/sessions`, {

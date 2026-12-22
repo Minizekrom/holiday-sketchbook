@@ -48,6 +48,21 @@ function getDb(): Promise<IDBPDatabase<WanderSketchDB>> {
   return dbPromise;
 }
 
+// Other tabs keep their own copy of every trip, and would save an old one over a newer one
+let otherTabs: BroadcastChannel | undefined;
+const tabChannel = () => (otherTabs ??= new BroadcastChannel('wandersketch-trips'));
+
+/** Calls back with a trip another tab just saved. Returns how to stop listening. */
+export function onTripSavedElsewhere(show: (trip: HolidayTrip) => void): () => void {
+  const onMessage = async ({ data }: MessageEvent<string>) => {
+    const trip = await (await getDb()).get('trips', data);
+    if (trip) show(trip);
+  };
+  const channel = tabChannel();
+  channel.addEventListener('message', onMessage);
+  return () => channel.removeEventListener('message', onMessage);
+}
+
 export async function loadTrips(): Promise<HolidayTrip[]> {
   const db = await getDb();
   const trips = await db.getAll('trips');
@@ -60,6 +75,8 @@ export async function saveTrip(trip: HolidayTrip): Promise<void> {
   const saved = tx.store.put({ ...trip, updatedAt: new Date().toISOString() });
   // Committing now lets the save finish even if the page is being closed
   tx.commit();
+  // Told now because this page may be closing. Their read waits until this save is done.
+  tabChannel().postMessage(trip.id);
   await Promise.all([saved, tx.done]);
 }
 
@@ -109,6 +126,15 @@ export async function getPhotoBlob(photoId: string): Promise<Blob | undefined> {
   const db = await getDb();
   const rec = await db.get('photoBlobs', photoId);
   return rec?.blob;
+}
+
+/** Which of these photos are in this browser, without loading them. */
+export async function storedPhotoIds(photoIds: string[]): Promise<Set<string>> {
+  const db = await getDb();
+  const tx = db.transaction('photoBlobs');
+  const keys = await Promise.all(photoIds.map((id) => tx.store.getKey(id)));
+  await tx.done;
+  return new Set(keys.flatMap((key) => key ?? []));
 }
 
 // Previews share the photo store under their own key, which avoids a database upgrade
@@ -182,5 +208,6 @@ export async function parseTripBackupFile(file: File): Promise<HolidayTrip> {
     ...parsed,
     id: `trip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     updatedAt: new Date().toISOString(),
+    online: undefined,
   };
 }

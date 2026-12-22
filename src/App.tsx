@@ -10,10 +10,12 @@ import {
   type TimelineStop,
 } from './types/sketchbook';
 import {
+  deletePhotoBlobs,
   deleteTrip as deleteTripFromDb,
   getPhotoBlob,
   loadSettings,
   loadTrips,
+  onTripSavedElsewhere,
   protectStorage,
   savePhotoBlobs,
   saveSettings,
@@ -34,10 +36,13 @@ import { recordLineMatch, reusePick } from './services/transitMatcher';
 import { cleanTrip, findSplitRides, joinSplitRide, undoCleanup } from './services/tripCleanup';
 import { generateDayJournal, generatePhotoCaption } from './services/geminiService';
 import { addPhotosToTrip, recomputeDayStats } from './services/tripAssembler';
+import { useGoogleDrive } from './hooks/useGoogleDrive';
 import { usePhotoThumbs } from './hooks/usePhotoThumbs';
+import { DEFAULT_GOOGLE_CLIENT_ID } from './config';
 import { formatShortDate } from './utils/transportMeta';
 import { TripOverview } from './components/TripOverview';
 import { DaySpread } from './components/DaySpread';
+import { CopyQuestionModal, DriveStatus, OnlineTripsModal } from './components/GoogleDrive';
 import { ImportWizardModal } from './components/ImportWizardModal';
 import { AddPhotosModal } from './components/AddPhotosModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -89,6 +94,12 @@ function daysOf(trip: HolidayTrip | undefined, routeIds: Set<string>): string {
 
 const allRoutes = (trip: HolidayTrip) =>
   trip.days.flatMap((d) => d.entries.flatMap((e) => (e.kind === 'route' ? [e.route] : [])));
+
+/** The trip with this link to its Google Drive copy, which no longer has the latest changes. */
+const editedSince = (trip: HolidayTrip, online = trip.online): HolidayTrip => ({
+  ...trip,
+  online: online && { ...online, changed: true },
+});
 
 /** Lets React show and store the last changes before they are read back. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
@@ -219,6 +230,19 @@ export function App() {
     };
   }, []);
 
+  useEffect(
+    () =>
+      onTripSavedElsewhere((saved) => {
+        const trip = withFreshSamplePictures(saved);
+        setTrips((prev) =>
+          prev.some((t) => t.id === trip.id)
+            ? prev.map((t) => (t.id === trip.id ? trip : t))
+            : [...prev, trip]
+        );
+      }),
+    []
+  );
+
   const activeTrip = useMemo(
     () => trips.find((t) => t.id === activeTripId) ?? trips[0] ?? null,
     [trips, activeTripId]
@@ -232,8 +256,10 @@ export function App() {
     [activeTrip]
   );
 
+  const [photosFound, setPhotosFound] = useState(0);
   const { thumbUrls: photoUrls, remaining: previewsLeft } = usePhotoThumbs(
-    activeTrip?.photos ?? NO_PHOTOS
+    activeTrip?.photos ?? NO_PHOTOS,
+    photosFound
   );
 
   // The print pages hold every photo, so they only exist while printing
@@ -270,7 +296,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (showImport || showAddPhotos || showSettings || !activeTrip) return;
+      if (document.querySelector('.modal') || !activeTrip) return;
 
       if (e.key === 'ArrowRight') {
         if (activeView === 'overview' && activeTrip.days.length > 0) {
@@ -287,7 +313,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTrip, activeView, showImport, showAddPhotos, showSettings]);
+  }, [activeTrip, activeView]);
 
   // Saving copies the whole trip, which is slow for a long one, so show the edit first and save
   // right after. Do not add a longer delay: edits made just before closing the page get lost.
@@ -322,9 +348,12 @@ export function App() {
   const updateTripById = useCallback(
     (id: string, updater: (trip: HolidayTrip) => HolidayTrip) => {
       setTrips((prev) =>
-        prev.map((t) =>
-          t.id === id ? { ...updater(t), updatedAt: new Date().toISOString() } : t
-        )
+        prev.map((t) => {
+          if (t.id !== id) return t;
+          const next = updater(t);
+          if (next === t) return t;
+          return { ...editedSince(next, t.online), updatedAt: new Date().toISOString() };
+        })
       );
       unsavedIdsRef.current.add(id);
       requestAnimationFrame(() => {
@@ -508,8 +537,12 @@ export function App() {
           },
           controller.signal
         );
-        await saveTrip(updated);
-        setTrips((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        // The trip may have been saved to Google Drive in the meantime
+        const online = tripsRef.current.find((t) => t.id === updated.id)?.online;
+        await saveTrip(editedSince(updated, online));
+        setTrips((prev) =>
+          prev.map((t) => (t.id === updated.id ? editedSince(updated, t.online) : t))
+        );
         if (!controller.signal.aborted) {
           notify('Finished naming stops from OpenStreetMap!');
         }
@@ -568,11 +601,9 @@ export function App() {
   const handleAddPhotos = async (photos: SketchPhoto[], blobs: Record<string, Blob>) => {
     if (!activeTrip) return;
     const openDay = typeof activeView === 'number' ? activeTrip.days[activeView] : undefined;
-    const { trip, addedIds, duplicateCount, outsideCount } = addPhotosToTrip(
-      activeTrip,
-      photos,
-      openDay?.date ?? activeTrip.days[0]?.date ?? activeTrip.dateStart
-    );
+    const addTo = (trip: HolidayTrip) =>
+      addPhotosToTrip(trip, photos, openDay?.date ?? trip.days[0]?.date ?? trip.dateStart);
+    const { addedIds, duplicateCount, outsideCount } = addTo(activeTrip);
 
     const message = [`Added ${addedIds.length} ${addedIds.length === 1 ? 'photo' : 'photos'}.`];
     if (duplicateCount > 0) message.push(`${duplicateCount} already in this trip.`);
@@ -584,8 +615,12 @@ export function App() {
 
     try {
       await savePhotoBlobs(Object.fromEntries(addedIds.map((id) => [id, blobs[id]])));
-      await saveTrip(trip);
+      // Storing many photos takes a while, and the trip may have changed since
+      const now = tripsRef.current.find((t) => t.id === activeTrip.id);
+      if (!now) return;
+      const trip = editedSince(addTo(now).trip);
       setTrips((prev) => prev.map((t) => (t.id === trip.id ? trip : t)));
+      await saveTrip(trip);
       // A photo can add a missing day, so keep the same date open
       if (openDay) setActiveView(trip.days.findIndex((d) => d.date === openDay.date));
       setShowAddPhotos(false);
@@ -596,19 +631,23 @@ export function App() {
   };
 
   const handleDeleteTrip = async (trip: HolidayTrip) => {
-    if (!window.confirm(`Delete sketchbook "${trip.title}"? This cannot be undone.`)) {
-      return;
-    }
+    const warning = trip.online
+      ? `Delete "${trip.title}" from this computer? Nothing is deleted from your Google Drive, but check that the copy is still there first.${
+          trip.online.changed ? ' Changes since you last saved there will be lost.' : ''
+        }`
+      : `Delete sketchbook "${trip.title}"? This cannot be undone.`;
+    if (!window.confirm(warning)) return;
+    if (drive.job?.tripId === trip.id) drive.stop();
     const photoIds = Object.keys(trip.photos);
     await deleteTripFromDb(trip.id, photoIds);
-    const remaining = trips.filter((t) => t.id !== trip.id);
+    const remaining = tripsRef.current.filter((t) => t.id !== trip.id);
     if (remaining.length === 0) {
       const demo = createDemoTrip();
       await saveTrip(demo);
       setTrips([demo]);
       setActiveTripId(demo.id);
     } else {
-      setTrips(remaining);
+      setTrips((prev) => prev.filter((t) => t.id !== trip.id));
       setActiveTripId(remaining[0].id);
     }
     setActiveView('overview');
@@ -628,6 +667,65 @@ export function App() {
     setActiveTripId(imported.id);
     setActiveView('overview');
     notify(`Imported "${imported.title}".`);
+  };
+
+  const drive = useGoogleDrive({
+    clientId: settings.googleClientId.trim() || DEFAULT_GOOGLE_CLIENT_ID,
+    findTrip: (id) => tripsRef.current.find((t) => t.id === id),
+    onSaved: (saved, online) => {
+      setTrips((prev) =>
+        prev.map((t) =>
+          t.id === saved.id ? { ...t, online: { ...online, changed: t !== saved } } : t
+        )
+      );
+      const now = tripsRef.current.find((t) => t.id === saved.id);
+      if (!now) return;
+      saveTrip({ ...now, online: { ...online, changed: now !== saved } }).catch(() =>
+        notify('Could not save your last change. Your browser storage may be full.', 'error')
+      );
+      // An edit stored just before this was drawn would put the old link back
+      unsavedIdsRef.current.add(saved.id);
+      void settle().then(saveEdits);
+    },
+    onPhotosFound: () => setPhotosFound((n) => n + 1),
+    finishTyping: async (id) => {
+      if (id !== activeTrip?.id) return;
+      // Text boxes report what was typed when they lose focus
+      (document.activeElement as HTMLElement | null)?.blur();
+      await settle();
+    },
+    onOpened: async (opened, replaced) => {
+      // A line search would write its answers for the old copy into the new one
+      if (replaced) lineAbortRef.current?.abort();
+      await saveTrip(opened);
+      void protectStorage();
+      setTrips((prev) =>
+        replaced ? prev.map((t) => (t.id === opened.id ? opened : t)) : [opened, ...prev]
+      );
+      // Leave someone who has gone on with another trip where they are
+      const busyElsewhere =
+        document.querySelector('.modal') || document.activeElement?.matches('input, textarea');
+      if (!busyElsewhere && activeTrip?.id !== opened.id) showTrip(opened.id);
+      const stillUsed = new Set(
+        [opened, ...tripsRef.current.filter((t) => t.id !== opened.id)].flatMap((t) =>
+          Object.keys(t.photos)
+        )
+      );
+      await deletePhotoBlobs(
+        Object.keys(replaced?.photos ?? {}).filter((id) => !stillUsed.has(id))
+      ).catch(() => {});
+    },
+    onShow: (id) => showTrip(id),
+    whyBusy: () =>
+      geocodeAbortRef.current
+        ? 'Places are still being named. Open the trip again when that is done.'
+        : undefined,
+    notify,
+  });
+
+  const showTrip = (id: string) => {
+    setActiveTripId(id);
+    setActiveView('overview');
   };
 
   const handleRestoreDemo = async () => {
@@ -818,13 +916,17 @@ export function App() {
       const blob = photo.source === 'demo' ? undefined : await getPhotoBlob(photoId);
       const caption = await generatePhotoCaption(photo, blob, stop?.name, settings);
       if (caption) {
-        updateActiveTrip((trip) => ({
-          ...trip,
-          photos: {
-            ...trip.photos,
-            [photoId]: { ...trip.photos[photoId], caption, aiGeneratedCaption: true },
-          },
-        }));
+        updateActiveTrip((trip) =>
+          trip.photos[photoId]
+            ? {
+                ...trip,
+                photos: {
+                  ...trip.photos,
+                  [photoId]: { ...trip.photos[photoId], caption, aiGeneratedCaption: true },
+                },
+              }
+            : trip
+        );
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not caption photo.', 'error');
@@ -860,12 +962,30 @@ export function App() {
         } on OpenStreetMap, ${lineStatus.done} of ${lineStatus.total}`
       : null;
 
+  const { job } = drive;
+  const driveMessage =
+    job &&
+    (job.needsSignIn
+      ? 'Google needs you to sign in again to carry on.'
+      : job.kind === 'list'
+        ? 'Looking in your Google Drive...'
+        : `${job.kind === 'save' ? 'Saving' : 'Opening'} “${job.title}” ${
+            job.kind === 'save' ? 'to' : 'from'
+          } Google Drive${
+            job.total > 0 ? `, ${job.done} of ${job.total} photos` : ''
+          }. Keep this page open.`);
+  const driveDisabled = Boolean(job) || geocodeStatus.active;
+
   const actions: Array<{ label: string; run: () => void; disabled?: boolean; title?: string }> = [
     {
       label: 'Add photos',
       run: () => setShowAddPhotos(true),
-      disabled: geocodeStatus.active,
-      title: geocodeStatus.active ? 'Wait until the places have been named' : undefined,
+      disabled: geocodeStatus.active || job?.kind === 'open',
+      title: geocodeStatus.active
+        ? 'Wait until the places have been named'
+        : job?.kind === 'open'
+          ? 'Wait until the trip has opened'
+          : undefined,
     },
     { label: 'Print', run: () => void handlePrint(), title: 'Print, or save as a PDF' },
     { label: 'Settings', run: () => setShowSettings(true) },
@@ -971,7 +1091,7 @@ export function App() {
         )}
       </header>
 
-      {(busyMessage || previewsLeft > 0) && (
+      {(busyMessage || driveMessage || previewsLeft > 0) && (
         <div className="no-print bg-wash" role="status">
           <div className="page flex flex-wrap items-center gap-x-6 py-2 text-[15px]">
             {busyMessage && (
@@ -984,6 +1104,19 @@ export function App() {
                   }
                   className="link ml-4"
                 >
+                  Stop
+                </button>
+              </span>
+            )}
+            {driveMessage && (
+              <span>
+                {driveMessage}
+                {job?.needsSignIn && (
+                  <button type="button" onClick={drive.carryOn} className="link ml-4">
+                    Continue
+                  </button>
+                )}
+                <button type="button" onClick={drive.stop} className="link ml-4">
                   Stop
                 </button>
               </span>
@@ -1004,6 +1137,15 @@ export function App() {
             onSelectDay={(idx) => setActiveView(idx)}
             onUpdateTripMeta={(patch) =>
               updateActiveTrip((trip) => ({ ...trip, ...patch }))
+            }
+            onlineStatus={
+              <DriveStatus
+                trip={activeTrip}
+                saving={job?.kind === 'save' && job.tripId === activeTrip.id}
+                disabled={driveDisabled}
+                onSave={() => drive.save(activeTrip.id)}
+                onOpenList={drive.showList}
+              />
             }
             lookupBusy={lookupBusy}
             onCleanGps={handleCleanGps}
@@ -1092,8 +1234,18 @@ export function App() {
           onSaveSettings={handleSaveSettings}
           onImportTripBackup={handleImportTripBackup}
           onRestoreDemo={handleRestoreDemo}
+          driveDisabled={driveDisabled}
+          onSaveOnline={() => drive.save(activeTrip.id)}
+          onOpenOnline={drive.showList}
           onClose={() => setShowSettings(false)}
         />
+      )}
+
+      {drive.list && (
+        <OnlineTripsModal trips={drive.list} onOpen={drive.open} onClose={drive.closeList} />
+      )}
+      {drive.question && (
+        <CopyQuestionModal question={drive.question} onAnswer={drive.answer} />
       )}
 
       {toast && (

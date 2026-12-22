@@ -188,6 +188,16 @@ export interface SketchbookDay {
   stats: DayStats;
 }
 
+/** This computer's link to the trip's copy in Google Drive. */
+export interface OnlineCopy {
+  fileId: string;
+  /** Which save this computer has. A different one in Drive means another computer saved since. */
+  saveId: string;
+  savedAt: string;
+  /** Edited here since then */
+  changed?: boolean;
+}
+
 export interface HolidayTrip {
   id: string;
   title: string;
@@ -201,6 +211,7 @@ export interface HolidayTrip {
   utcOffsets?: UtcOffset[];
   /** Set while GPS cleanup is applied */
   cleanup?: CleanupSummary;
+  online?: OnlineCopy;
   days: SketchbookDay[];
   photos: Record<string, SketchPhoto>;
 }

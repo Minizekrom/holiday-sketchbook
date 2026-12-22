@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   Archive,
+  CloudDownload,
+  CloudUpload,
   Download,
   Loader2,
   RotateCcw,
@@ -18,6 +20,10 @@ interface SettingsModalProps {
   onSaveSettings: (next: AppSettings) => void;
   onImportTripBackup: (trip: HolidayTrip) => Promise<void>;
   onRestoreDemo: () => void;
+  /** Google Drive has to wait for something else to finish */
+  driveDisabled: boolean;
+  onSaveOnline: () => void;
+  onOpenOnline: () => void;
   onClose: () => void;
 }
 
@@ -27,6 +33,9 @@ export function SettingsModal({
   onSaveSettings,
   onImportTripBackup,
   onRestoreDemo,
+  driveDisabled,
+  onSaveOnline,
+  onOpenOnline,
   onClose,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
@@ -115,14 +124,51 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
+          <section className="space-y-3">
+            <h3 className="text-lg font-bold">Google Drive</h3>
+            <p className="text-[15px] leading-normal text-muted">
+              Save a trip with its notes and photos to your own Google Drive, and open it on another
+              computer. Nothing is sent until you press Save, and the app cannot see your other
+              files.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {activeTrip && !activeTrip.isDemo && (
+                <button
+                  type="button"
+                  disabled={driveDisabled || backupBusy}
+                  onClick={() => {
+                    onSaveOnline();
+                    onClose();
+                  }}
+                  className="btn btn-primary"
+                >
+                  <CloudUpload className="h-3.5 w-3.5" />
+                  Save to Google Drive
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={driveDisabled || backupBusy}
+                onClick={() => {
+                  onOpenOnline();
+                  onClose();
+                }}
+                className="btn"
+              >
+                <CloudDownload className="h-3.5 w-3.5" />
+                Open from Google Drive
+              </button>
+            </div>
+          </section>
+
           {/* Backup & Demo */}
           <section className="space-y-3">
             <h3 className="text-lg font-bold">
               Backups
             </h3>
             <p className="text-[15px] leading-normal text-muted">
-              Your trips are stored only in this browser. A full backup is one file with the trip,
-              your notes and every photo, which you can open here or on another computer.
+              A full backup is one file with the trip, your notes and every photo. Opening it makes a
+              separate trip, here or on another computer.
             </p>
             <div className="flex flex-wrap gap-2">
               {activeTrip && (
@@ -285,12 +331,13 @@ export function SettingsModal({
           {/* Optional Google Photos Picker OAuth */}
           <section className="space-y-3">
               <h3 className="text-lg font-bold">
-                Google Photos sign-in (optional)
+                Google sign-in (optional)
               </h3>
             <p className="text-[15px] leading-normal text-muted">
               Already set up for this site, so you can leave this blank. To use your own Google Cloud
               project instead, create a Web OAuth Client ID in Google Cloud
-              Console, enable <strong>Google Photos Picker API</strong>, and add{' '}
+              Console, enable the <strong>Google Photos Picker API</strong> and the{' '}
+              <strong>Google Drive API</strong>, and add{' '}
               <code>{window.location.origin}</code> under Authorized JavaScript origins.
             </p>
             <div>

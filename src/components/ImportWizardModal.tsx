@@ -148,7 +148,7 @@ export function ImportWizardModal({
               New holiday
             </h2>
             <p className="text-[15px] text-muted">
-              Your files stay in this browser. Only rough locations go to OpenStreetMap, to name places and find train and bus lines.
+              Your files stay in this browser unless you save the trip to your Google Drive. Only rough locations go to OpenStreetMap, to name places and find train and bus lines.
             </p>
           </div>
           <button

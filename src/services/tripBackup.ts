@@ -99,6 +99,8 @@ export async function restoreTripBackup(
     ...trip,
     id: newId('trip'),
     updatedAt: new Date().toISOString(),
+    // A separate trip, so it must not save over the first one's copy in Google Drive
+    online: undefined,
     photos: Object.fromEntries(
       Object.entries(trip.photos).map(([id, photo]) => {
         const target = newIds.get(id)!;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type {
   CleanupSummary,
   DayEntry,
@@ -21,6 +21,8 @@ interface TripOverviewProps {
   distanceUnit: 'km' | 'mi';
   onSelectDay: (dayIndex: number) => void;
   onUpdateTripMeta: (patch: { title?: string; subtitle?: string }) => void;
+  /** Whether the trip is saved online, and the button to do so */
+  onlineStatus: ReactNode;
   /** Stop naming or line matching is running; both rewrite the trip */
   lookupBusy: boolean;
   onCleanGps: () => void;
@@ -52,6 +54,7 @@ export function TripOverview({
   distanceUnit,
   onSelectDay,
   onUpdateTripMeta,
+  onlineStatus,
   lookupBusy,
   onCleanGps,
   onUndoCleanup,
@@ -157,6 +160,7 @@ export function TripOverview({
             {dates}, {trip.dateEnd.slice(0, 4)}
           </p>
           <p className="mt-1 text-lg text-muted">{facts.join(', ')}</p>
+          <p className="mt-6 text-[15px] text-muted">{onlineStatus}</p>
         </div>
 
         <div className="h-[360px] lg:col-span-7 lg:h-auto">

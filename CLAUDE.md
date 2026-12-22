@@ -48,12 +48,16 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 - `src/services/timelineCleaner.ts` — Pure rules for GPS points the phone got wrong (jumps away and back, poor accuracy, walking at either end of a ride)
 - `src/services/tripCleanup.ts` — Applies them to a trip and joins split journeys (`cleanTrip`), with everything kept for `undoCleanup`. Public transport legs are only joined when together they fit a real line, because they may be a change of line
 - `src/config.ts` — Built-in Google OAuth Client ID (public) and photo relay address
+- `src/services/googleSignIn.ts` — Google's sign-in window (access token only, kept in memory, lasts about an hour, needs a click)
+- `src/services/driveApi.ts` — Small Google Drive client: search, upload, download, retries, and asking for a new token when it ran out
+- `src/services/onlineTrips.ts` — Saves a trip to the user's own Google Drive and opens it on another computer with the same ids. Photos go first and the trip file last; `saveId` shows when another computer saved since, and then the user is asked. Any edit must set `online.changed` (`updateTripById` does). Tested in `__tests__/onlineTrips.test.ts`
 - `src/services/googlePhotosPicker.ts` — Optional Google Identity Services + Google Photos Picker API client; downloads photos through the relay
 - `relay/worker.js` — Cloudflare Worker that passes picked photos from Google to the app (Google blocks direct downloads from web pages). Stores and logs nothing. Not deployed by the GitHub workflow
 - `src/services/geminiService.ts` — Optional user-key Gemini REST API client for daily journal summaries and Polaroid captions
 - `src/services/__tests__/timelineAndAssembler.test.ts` — Unit tests for parsers and trip assembly
 - `src/data/demoTrip.ts` — Built-in 3-day "Autumn in Kansai" demo trip with inline SVG postcards
 - `src/hooks/usePhotoThumbs.ts` — Small preview URLs for every photo, made once in a worker (`thumbnailQueue.ts`) and saved in IndexedDB under `<photoId>#thumb`
+- `src/hooks/useGoogleDrive.ts` — Runs one Drive job at a time (save, open, list), with stopping, signing in again half way, and the "which copy?" question
 - `src/hooks/useFullPhotoUrl.ts` — Loads one original photo, only while it is open in the viewer
 - `src/hooks/useStableCallback.ts` — Unchanging callbacks so memoised cards skip redraws
 - `src/utils/clusterPins.ts` — Groups overlapping photo pins on maps; `groupStops.ts` does the same for stop pins ("2-4")
@@ -63,6 +67,7 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
   - `DraftField.tsx` — Frameless text box as tall as its text (`GrowingText`); `DraftField` also keeps typing local and reports on blur
   - `DaySpread.tsx` — The day as a line of stops and rides, beside a map that stays in view
   - `TripOverview.tsx` — Cover: title, whole-trip map, distance by travel mode, GPS cleanup, and the days as stations on a line
+  - `GoogleDrive.tsx` — Saved-online line on the cover, list of trips in Drive, and the "which copy?" question
   - `StopCard.tsx`, `TransitLegCard.tsx`, `PolaroidCard.tsx`, `PhotoLightbox.tsx`
   - `ImportWizardModal.tsx`, `AddPhotosModal.tsx` (both use `PhotoImportPanel.tsx`), `SettingsModal.tsx`, `PrintSketchbookView.tsx`
 
@@ -76,7 +81,7 @@ Run inside `c:\GEMINI PROJECTS\holiday-sketchbook` (on Windows PowerShell 5.1, u
 ## Technical Constraints & Pitfalls
 1. **Keep `base: './'` in `vite.config.ts`** — required so assets resolve under `/holiday-sketchbook/` on GitHub Pages and `/` locally.
 2. **Do not install `react-leaflet`** — `SketchMap.tsx` uses `leaflet` directly to avoid React 19 peer dependency conflicts and broken default Leaflet marker PNG paths. Always preserve the `ResizeObserver` calling `map.invalidateSize()` and `map.remove()` cleanup.
-3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, optional Overpass transit line lookups that send only each ride's start and end points rounded to about 100 m, a rough box around the ride, and for a ride with two changes one or two points from its middle rounded the same, Google Photos Picker downloads through the no-storage relay in `relay/`, or Gemini API calls using the user's own keys).
+3. **Privacy-first local storage** — Never upload user photos, Google Maps Timeline exports, journal notes, or API keys to any server (except optional user-triggered Nominatim geocoding, optional Overpass transit line lookups that send only each ride's start and end points rounded to about 100 m, a rough box around the ride, and for a ride with two changes one or two points from its middle rounded the same, saving a trip to the user's own Google Drive when they press Save, Google Photos Picker downloads through the no-storage relay in `relay/`, or Gemini API calls using the user's own keys).
 4. **Memory & large files** — Never show originals in lists, maps or print; use the previews from `usePhotoThumbs`, because full-size albums crash the browser. `PrintSketchbookView` is only mounted while printing. Revoke object URLs created for IndexedDB blobs. Keep polyline downsampling (`downsamplePath`) so large multi-year `Timeline.json` files stay fast.
 5. **Speed on slow computers** — Must stay smooth with 1,500+ photos and no graphics card. Do not add a DOM marker per photo or stop, CSS filters over the map, `backdrop-blur` on the nav, or `overflow-hidden` on the whole page surface. Keep `StopCard`, `TransitLegCard` and `PolaroidCard` memoised with stable props. Save edits right away: a delay loses edits made just before closing.
 6. **Testing & verification** — Keep `parseTimelineContent` and `assembleHolidayTrip` pure and well-tested in `src/services/__tests__/timelineAndAssembler.test.ts`. Always run `npm test` and `npm run build` before committing changes.

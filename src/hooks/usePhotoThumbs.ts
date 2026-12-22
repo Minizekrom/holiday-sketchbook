@@ -9,7 +9,11 @@ const PUBLISH_EVERY_MS = 1500;
  * Small preview URLs for every photo in the trip. Missing previews are made one at a time in
  * the background and saved, so a big album is only processed once.
  */
-export function usePhotoThumbs(photos: Record<string, SketchPhoto>): {
+export function usePhotoThumbs(
+  photos: Record<string, SketchPhoto>,
+  /** Change this when photos that were missing have been added to the browser */
+  refresh = 0
+): {
   thumbUrls: Record<string, string>;
   remaining: number;
 } {
@@ -78,7 +82,7 @@ export function usePhotoThumbs(photos: Record<string, SketchPhoto>): {
     return () => {
       cancelled = true;
     };
-  }, [idsKey]);
+  }, [idsKey, refresh]);
 
   return { thumbUrls, remaining };
 }
