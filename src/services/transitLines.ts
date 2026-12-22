@@ -402,6 +402,9 @@ export async function lookUpLines<T extends LegRef>(
   return { failed };
 }
 
+/** Questions about changes that went unanswered since the page was opened. */
+const unanswered = new Set<string>();
+
 /**
  * Looks for changes of line in rides that fit no single line. These answers are big, because they
  * hold every line at both ends, so each ride is its own question and nothing is remembered.
@@ -439,7 +442,9 @@ export async function lookUpChanges<T extends LegRef>(
   let done = questions.get('')?.length ?? 0;
   let failed = 0;
   questions.delete('');
-  for (const [part, same] of questions) {
+  // Ones that failed before go last, so they do not hold up the rest every time
+  const inOrder = [...questions].sort(([a], [b]) => Number(unanswered.has(a)) - Number(unanswered.has(b)));
+  for (const [part, same] of inOrder) {
     if (signal?.aborted) break;
     let left = same;
     if (failedInARow < 3) {
@@ -449,25 +454,31 @@ export async function lookUpChanges<T extends LegRef>(
         for (const ride of same) {
           const route = current(ride);
           if (route) {
-            const lines = prepareLines(route.mode, atEnds);
-            let match = findChanges(route, lines, 1);
+            let lines = prepareLines(route.mode, atEnds);
+            let changes: 1 | 2 = 1;
+            let match = findChanges(route, lines, changes);
             const middle = match.status === 'none' ? middlePoints(route, lines) : [];
             if (middle.length > 0) {
               const known = new Set(lines.map((line) => line.osmId));
               const between = prepareLines(route.mode, await ask(middleQuery(route, middle)));
-              const all = [...lines, ...between.filter((line) => !known.has(line.osmId))];
-              match = findChanges(route, all, 2);
+              lines = [...lines, ...between.filter((line) => !known.has(line.osmId))];
+              changes = 2;
+              match = findChanges(route, lines, changes);
               failedInARow = 0;
             }
-            // The user may have edited the ride while the server was busy
-            if (current(ride)) onResult(ride, match);
+            // The user may have named or settled the ride while the server was busy
+            const now = current(ride);
+            if (now && now.transitLine !== route.transitLine) match = findChanges(now, lines, changes);
+            if (now) onResult(ride, match);
           }
           left = left.slice(1);
           onProgress?.(++done, rides.length);
         }
+        unanswered.delete(part);
       } catch (err) {
         if (isAbort(err)) break;
         failedInARow++;
+        unanswered.add(part);
       }
     }
     if (left.length > 0) {

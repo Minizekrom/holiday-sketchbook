@@ -383,7 +383,7 @@ export function App() {
         }
 
         // When every server just failed, asking bigger questions would only take minutes more
-        const rides = legs.length > 0 && failed === legs.length ? [] : ridesToSplit();
+        const rides = failed >= 3 && failed === legs.length ? [] : ridesToSplit();
         if (rides.length > 0) {
           showProgress(true)(0, rides.length);
           const changes = await lookUpChanges(

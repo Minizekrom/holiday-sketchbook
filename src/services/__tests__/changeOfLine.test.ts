@@ -261,6 +261,30 @@ describe('findChanges', () => {
     expect(find(ride(VIA_CROSS, { transitLine: 'North Line' }), lines).status).toBe('matched');
     expect(find(ride(VIA_CROSS, { transitLine: 'Keihan Main Line' }), lines).status).toBe('none');
   });
+
+  it('keeps a name the user typed on the part it belongs to', () => {
+    const parts = split(ride(VIA_CROSS, { transitLine: 'My North Line' }), [...EAST, ...NORTH]);
+    expect(parts.map((p) => p.transitLine)).toEqual(['East Line', 'My North Line']);
+  });
+
+  it('tells apart two ways with the same lines that change at unnamed stops', () => {
+    // Two lines that meet twice, 1.8 km apart, at stops without a name
+    const bare = (name: string, points: Array<[number, number]>) => {
+      const [relation] = line(name, points.map(([lat, lng]) => ['', lat, lng]));
+      return [relation];
+    };
+    const lines = [
+      ...bare('Bus 1', [[35, 135], [35, 135.01], [35, 135.02], [35, 135.03], [35, 135.04]]),
+      ...bare('Bus 2', [[35.001, 135.01], [35.004, 135.02], [35.001, 135.03], [35.01, 135.035], [35.02, 135.035]]),
+    ];
+    const route = ride([at(35, 135), at(35.02, 135.035)]);
+    const ways = find(route, lines).ways!;
+    expect(ways.length).toBeGreaterThan(1);
+    expect(new Set(ways.map((w) => w.id)).size).toBe(ways.length);
+    expect(new Set(ways.map((w) => w.parts[1].change?.at)).size).toBe(ways.length);
+    const parts = routesOf(chooseWay(trip({ ...route, lineMatch: find(route, lines) }), 'ride', ways[1].id));
+    expect(parts[1].startCoords).toEqual(ways[1].parts[1].startCoords);
+  });
 });
 
 describe('needsChangeLookup', () => {

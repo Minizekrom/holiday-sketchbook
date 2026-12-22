@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DayEntry, HolidayTrip, PathPoint, TimelineRoute, TransitLineMatch, TransportMode } from '../../types/sketchbook';
 import { findStrayPoints, findWalkingEnds } from '../timelineCleaner';
 import { parseTimelineContent } from '../timelineParser';
-import { recomputeDayStats } from '../tripAssembler';
+import { recomputeDayStats, recordedRides } from '../tripAssembler';
 import { cleanTrip, findSplitRides, joinSplitRide, undoCleanup } from '../tripCleanup';
 
 const LAT = 35;
@@ -265,6 +265,20 @@ describe('rides split at a change of line', () => {
     const { first, second } = splitBus(ride, { joinedFrom: [one, two] });
     const t = { ...trip([first, second]), cleanup: { strayPoints: 0, tidiedRides: 0, joinedLegs: 1 } };
     expect(routesOf(undoCleanup(t)).map((r) => r.id)).toEqual(['bus', 'later']);
+  });
+
+  it('are not joined to a neighbour when the split happened during the lookup', () => {
+    const before = leg('before', 'BUS', pt(0, 134.99), pt(1, 135));
+    const { first, second } = splitBus(ride);
+    const t = { ...trip([before, first, second]), cleanup: { strayPoints: 0, tidiedRides: 0, joinedLegs: 0 } };
+    const pair = { firstId: 'before', secondId: 'bus', joined: before };
+    const match: TransitLineMatch = { status: 'choose', candidates: [] };
+    expect(routesOf(joinSplitRide(t, pair, match)).map((r) => r.id)).toEqual(['before', 'bus', 'bus~2']);
+  });
+
+  it('count as the ride that was recorded, not as parts with worked out times', () => {
+    const { whole, first, second } = splitBus(ride);
+    expect(recordedRides(trip([first, second]).days[0].entries)).toEqual([whole]);
   });
 
   it('are not taken for one ride the Timeline cut in two', () => {

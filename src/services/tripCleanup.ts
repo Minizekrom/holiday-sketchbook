@@ -12,6 +12,7 @@ import { recordLineMatch } from './transitMatcher';
 import {
   downsamplePath,
   polylineLengthMeters,
+  recordedRides,
   withEntries,
 } from './tripAssembler';
 
@@ -132,7 +133,7 @@ export function cleanTrip(trip: HolidayTrip): HolidayTrip {
     .map((p) => ({ p, t: ms(p.time) }))
     .sort((a, b) => a.t - b.t)
     .map(({ p }) => p);
-  const routes = trip.days.flatMap((d) => d.entries.flatMap((e) => (e.kind === 'route' ? [e.route] : [])));
+  const routes = trip.days.flatMap((d) => recordedRides(d.entries));
   const strays = findStrayPoints(points, routes);
 
   const cleanup = { strayPoints: strays.size, tidiedRides: 0, joinedLegs: 0 };
@@ -256,6 +257,8 @@ export function joinSplitRide(trip: HolidayTrip, pair: SplitRide, match: Transit
     const a = day.entries[i];
     const b = day.entries[i + 1];
     if (a?.kind !== 'route' || b?.kind !== 'route' || b.route.id !== pair.secondId) return day;
+    // Split at a change of line meanwhile: joining would leave its other parts behind
+    if (a.route.change || b.route.change) return day;
     joined = true;
     // Built from the legs as they are now, in case a note was added meanwhile
     const route = recordLineMatch(joinLegs(a.route, b.route), match);

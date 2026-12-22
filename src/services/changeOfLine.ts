@@ -41,6 +41,8 @@ const MIN_TRAIL_POINTS = 2;
 /** Enough of the trail to compare ways by; the best ones are then checked against all of it */
 const COMPARE_POINTS = 24;
 const WAY_PATH_POINTS = 120;
+/** Big cities have millions of combinations, so only the best few are ever kept */
+const KEEP_COMBINATIONS = 300;
 
 const trailOf = (route: TimelineRoute) => route.path.slice(1, -1);
 
@@ -81,14 +83,21 @@ interface Combination {
   score: number;
 }
 
-/** Measures stretches against the trail, projecting each point onto each line only once. */
+/** Measures stretches against the trail, comparing each point with each line and stop only once. */
 function stretchMaker(trail: LatLng[]) {
-  const projected = new Map<PreparedLine, Array<{ along: number; offMeters: number }>>();
+  const measured = new Map<
+    PreparedLine,
+    { onLine: Array<{ along: number; offMeters: number }>; toStop: number[][] }
+  >();
   return (line: PreparedLine, from: number, to: number): Stretch => {
-    let onLine = projected.get(line);
-    if (!onLine) {
-      onLine = trail.map((p) => projectOntoTrack(line.track, p));
-      projected.set(line, onLine);
+    let known = measured.get(line);
+    if (!known) {
+      known = { onLine: trail.map((p) => projectOntoTrack(line.track, p)), toStop: [] };
+      measured.set(line, known);
+    }
+    const { onLine, toStop } = known;
+    for (const stop of [from, to]) {
+      toStop[stop] ??= trail.map((p) => haversineMeters(p, line.stops[stop].coords));
     }
     const a = line.stops[from];
     const b = line.stops[to];
@@ -96,7 +105,7 @@ function stretchMaker(trail: LatLng[]) {
     const offs = onLine.map(({ along, offMeters }, i) =>
       inside(along) || (line.lap && inside(along + line.lap))
         ? offMeters
-        : Math.min(haversineMeters(trail[i], a.coords), haversineMeters(trail[i], b.coords))
+        : Math.min(toStop[from][i], toStop[to][i])
     );
     return { line, from, to, meters: b.along - a.along, offs };
   };
@@ -176,7 +185,12 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
   const isPart = (line: PreparedLine, from: number, to: number) =>
     to > from && line.stops[to].along - line.stops[from].along >= MIN_PART_METERS;
 
-  const found: Array<{ stretches: Stretch[]; offs: number[]; rough: number; extra: number }> = [];
+  let found: Array<{ stretches: Stretch[]; rough: number; extra: number }> = [];
+  let worstKept = Infinity;
+  const keepBest = () => {
+    found = found.sort((a, b) => a.rough - b.rough).slice(0, KEEP_COMBINATIONS);
+    if (found.length === KEEP_COMBINATIONS) worstKept = found[found.length - 1].rough;
+  };
   for (const line of lines) {
     const into = keepOneOfEach(
       starts
@@ -216,29 +230,40 @@ function findCombinations(route: TimelineRoute, lines: PreparedLine[], changes: 
     for (const a of into) {
       for (const b of outOf) {
         if (!isPart(line, a.stop, b.stop)) continue;
-        const key = `${a.stop}|${b.stop}`;
-        const middle = onThisLine.get(key) ?? makeStretch(line, a.stop, b.stop);
-        onThisLine.set(key, middle);
-        const stretches = [a.stretch!, middle, ...(b.stretch ? [b.stretch] : [])];
-        const meters = stretches.reduce((sum, s) => sum + s.meters, 0);
+        const meters =
+          a.stretch!.meters + line.stops[b.stop].along - line.stops[a.stop].along + (b.stretch?.meters ?? 0);
         if (meters > longest) continue;
-        const offs = trail.map((_, i) => Math.min(...stretches.map((s) => s.offs[i])));
         // What speaks against a way besides the trail, in metres so it can be added to it
         let extra = (a.gap + b.gap) * 0.15 + (a.walk + b.walk) * 0.1 + (meters - straight) * 0.01;
         if (route.distanceMeters > straight * 1.05) {
           const difference = Math.abs(meters - route.distanceMeters) / route.distanceMeters;
           extra += Math.min(1, Math.max(0, difference - 0.15)) * margin * 2;
         }
-        const average = offs.reduce((sum, m) => sum + Math.min(m, limit * 3), 0) / (offs.length || 1);
-        found.push({ stretches, offs, rough: average + extra, extra });
+        if (extra >= worstKept) continue;
+
+        const key = `${a.stop}|${b.stop}`;
+        const middle = onThisLine.get(key) ?? makeStretch(line, a.stop, b.stop);
+        onThisLine.set(key, middle);
+        // Stops adding up as soon as it is worse than what there is already
+        const tooMuch = (worstKept - extra) * trail.length;
+        let sum = 0;
+        for (let i = 0; i < trail.length && sum < tooMuch; i++) {
+          let off = Math.min(a.stretch!.offs[i], middle.offs[i], limit * 3);
+          if (b.stretch && b.stretch.offs[i] < off) off = b.stretch.offs[i];
+          sum += off;
+        }
+        const rough = sum / (trail.length || 1) + extra;
+        if (rough >= worstKept) continue;
+        found.push({ stretches: [a.stretch!, middle, ...(b.stretch ? [b.stretch] : [])], rough, extra });
+        if (found.length >= KEEP_COMBINATIONS * 4) keepBest();
       }
     }
   }
 
+  keepBest();
   return found
-    .sort((a, b) => a.rough - b.rough)
-    .slice(0, 300)
-    .map(({ stretches, offs, extra }) => {
+    .map(({ stretches, extra }) => {
+      const offs = trail.map((_, i) => Math.min(...stretches.map((s) => s.offs[i])));
       const off = offs.length > 0 ? typicalOffTrack(offs) : 0;
       return { stretches, off, score: off + extra };
     })
@@ -286,9 +311,10 @@ function timeBetween(start: string, end: string, share: number): string {
 
 const plain = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
-function changeText(from: string, to: string): string {
+function changeText(from: string, to: string, minutesIn: number): string {
   const [a, b] = [from, to].map((name) => (name === 'Unnamed stop' ? '' : name));
-  if (!a && !b) return 'Change of line';
+  // Without names, the time is what tells one place to change from another
+  if (!a && !b) return `Change of line after about ${minutesIn} min`;
   if (!a || !b || plain(a) === plain(b)) return `Change at ${a || b}`;
   // One station, named in English on one line and only in the local script on the other
   const [aLatin, bLatin] = [a, b].map((name) => /\p{Script=Latin}/u.test(name));
@@ -345,7 +371,13 @@ function makeParts(
       change: {
         rideId: route.id,
         part: i,
-        at: previous && changeText(previous.line.stops[previous.to].name, line.stops[from].name),
+        at:
+          previous &&
+          changeText(
+            previous.line.stops[previous.to].name,
+            line.stops[from].name,
+            Math.round(route.durationMinutes * begin)
+          ),
       },
     };
     const goodPoints = shares[i].points.filter((_, k) => shares[i].offs[k] <= worst);
@@ -365,18 +397,25 @@ function makeParts(
   return parts;
 }
 
-/** A name the Timeline or the user gave the ride has to be one of its lines. */
-function usesNamedLine(route: TimelineRoute, parts: TimelineRoute[], lines: PreparedLine[]): boolean {
-  const known = route.transitLine?.trim();
-  if (!known) return true;
-  return parts.some((part) => {
-    const offered = new Set(part.lineMatch!.candidates.map((c) => c.osmId));
+/**
+ * A name the Timeline or the user gave the ride has to be one of its lines. That part keeps the
+ * name; null when no part fits it.
+ */
+function withGivenName(route: TimelineRoute, parts: TimelineRoute[], lines: PreparedLine[]): TimelineRoute[] | null {
+  const given = route.transitLine?.trim();
+  if (!given) return parts;
+  for (const part of parts) {
+    const match = part.lineMatch!;
+    const offered = new Set(match.candidates.map((c) => c.osmId));
     const named = matchPreparedLines(
-      { ...part, transitLine: known, path: [part.startCoords, part.endCoords] },
+      { ...part, transitLine: given, path: [part.startCoords, part.endCoords] },
       lines.filter((line) => offered.has(line.osmId))
     );
-    return named.status === 'matched';
-  });
+    if (named.status !== 'matched') continue;
+    const lineMatch: TransitLineMatch = { ...match, status: 'matched', chosenOsmId: named.chosenOsmId };
+    return parts.map((p) => (p === part ? { ...part, transitLine: given, lineMatch } : p));
+  }
+  return null;
 }
 
 /** The same lines, changing at about the same places. */
@@ -399,11 +438,13 @@ export function findChanges(route: TimelineRoute, lines: PreparedLine[], changes
     // Ways that fit clearly worse are not worth offering
     if (ways.length === MAX_WAYS) break;
     if (ways.length > 0 && combination.score > ways[0].score + margin * 2) break;
-    const parts = makeParts(route, combination, lines);
-    if (!parts || !usesNamedLine(route, parts, lines)) continue;
+    const unnamed = makeParts(route, combination, lines);
+    const parts = unnamed && withGivenName(route, unnamed, lines);
+    if (!parts) continue;
     if (ways.some((way) => isSameWay(way, parts))) continue;
     ways.push({
-      id: parts.map((p) => [p.change?.at, lineOf(p)].filter(Boolean).join(': ')).join(' > '),
+      // The number keeps ids apart when the lines and the names of the stops are the same
+      id: `${ways.length + 1}: ${parts.map(lineOf).join(' > ')}`,
       parts,
       score: combination.score,
     });

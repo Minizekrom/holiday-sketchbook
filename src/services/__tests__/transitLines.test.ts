@@ -233,6 +233,28 @@ describe('lookUpChanges', () => {
     expect(results.size).toBe(0);
   });
 
+  it('gets to the other rides next time when the first ones keep failing', async () => {
+    const far = Array.from({ length: 4 }, (_, i) =>
+      ride(`r${i}`, at(35 + i, 135), at(35.02 + i, 135.02), { mode: 'SUBWAY', lineMatch: none })
+    );
+    vi.stubGlobal('fetch', async (_: string, init?: RequestInit) =>
+      questionOf(init).includes(',38.000,') ? answer() : new Response('busy', { status: 504 })
+    );
+    expect((await runChanges(far)).results.size).toBe(0);
+    expect((await runChanges(far)).results.has('r3')).toBe(true);
+  });
+
+  it('uses the name a ride has when the answer comes, not the one it had when asked', async () => {
+    const rides = [trip3('r')];
+    let asked = 0;
+    vi.stubGlobal('fetch', async () => {
+      if (++asked === 1) return answer(A, C);
+      rides[0] = { ...rides[0], transitLine: 'Night Express' };
+      return answer(B);
+    });
+    expect((await runChanges(rides)).results.get('r')?.status).toBe('none');
+  });
+
   it('counts rides that fit no single line as waiting, until they are checked', () => {
     const day = (route: TimelineRoute) => ({ days: [{ entries: [{ kind: 'route', route }] }] }) as unknown as HolidayTrip;
     expect(lines.ridesNeedingChanges(day(trip2('r')))).toHaveLength(1);

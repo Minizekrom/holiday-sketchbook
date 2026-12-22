@@ -166,6 +166,18 @@ export function buildDefaultDaySummary(stats: DayStats): string {
   return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
 }
 
+/**
+ * The rides as the Timeline recorded them. The parts of a ride with a change of line do not count,
+ * because when the change was made is only worked out.
+ */
+export function recordedRides(entries: DayEntry[]): TimelineRoute[] {
+  return entries.flatMap((e) => {
+    if (e.kind !== 'route') return [];
+    if (!e.route.change) return [e.route];
+    return e.route.change.whole ? [e.route.change.whole] : [];
+  });
+}
+
 /** The day with new entries, keeping its totals and automatic summary up to date. */
 export function withEntries(day: SketchbookDay, entries: DayEntry[]): SketchbookDay {
   const next = { ...day, entries };
@@ -452,10 +464,9 @@ export function addPhotosToTrip(
 ): AddPhotosResult {
   const entries = trip.days.flatMap((d) => d.entries);
   const stops = entries.flatMap((e) => (e.kind === 'stop' ? [e.stop] : []));
-  const routes = entries.flatMap((e) => (e.kind === 'route' ? [e.route] : []));
   const whereabouts = new Whereabouts(
     stops,
-    routes,
+    recordedRides(entries),
     trip.days.flatMap((d) => d.rawPathPoints)
   );
 
